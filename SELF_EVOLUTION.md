@@ -6,6 +6,40 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-01 (run 17, local) — Audited actuation stack factory + `guardedReplay`
+
+**Audited:** ROADMAP innovation backlog + `movement/{replay,safe-actuator,governor,plausibility}.ts`.
+Runs 14–16 built three independent safety layers (stuck-input watchdog, rate/
+velocity/region governor, offline plausibility gate) but nothing composed them:
+any future `movement.replay` RPC or real OS actuator would have to hand-assemble
+decorators in the right order — easy to get wrong (e.g. governor inside the
+watchdog, or forgetting the gate).
+
+**Changed (additive, new `src/movement/actuation-stack.ts`, barrel-exported):**
+- `ACTUATION_PROFILES` (`strict`: 120 ev/s, 8 px/ms, idle 2s, reject;
+  `assisted`: 240 ev/s, 15 px/ms, idle 5s, clamp), frozen.
+- `createActuationStack(os, opts)` → `{ actuator, governor, safe, settings,
+  dispose() }` = `GovernedActuator(SafeActuator(os))`, SIGINT/SIGTERM guard on
+  `process` by default (injectable / `false`), `window` confinement with
+  `followFocus` on by default. Overrides may only *tighten* limits (or
+  reject→clamp is refused) unless `allowLoosen: true`. `dispose()` idempotent,
+  detaches the signal guard.
+- `guardedReplay(episode, stack, opts)`: plausibility gate is mandatory unless
+  `skipPlausibility: true` is explicit; nothing reaches the OS on gate failure;
+  replay runs inside `SafeActuator.guard`, so a `GovernorViolationError` mid-drag
+  still emits the `pointer.up` (verified in test).
+
+**Test results:** +6 tests (`actuation-stack.test.ts`). Movement suite 54/54.
+Build ✅, `typecheck:src` clean, full `tsc` unchanged at 69. Full suite
+**228/228** (48 files).
+
+**New idea (logged to ROADMAP):** *Actuation audit log* — an optional
+`AuditSink` on the stack writing one redacted JSONL line per forwarded/
+rejected/clamped/released event, so every real-OS actuation the agent performs
+is reviewable after the fact.
+
+---
+
 ## 2026-11-30 (run 16, local) — Offline human-plausibility gate for generated movements
 
 **Audited:** ROADMAP innovation backlog + `movement/model.ts` / `governor.ts`.

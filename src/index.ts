@@ -492,6 +492,15 @@ export type {
 export { RecordingActuator, replayEpisode } from "./movement/replay.js";
 export { SafeActuator } from "./movement/safe-actuator.js";
 export { GovernedActuator, GovernorViolationError } from "./movement/governor.js";
+export { ACTUATION_PROFILES, createActuationStack, guardedReplay } from "./movement/actuation-stack.js";
+export type {
+  ActuationProfileName,
+  ActuationProfileSettings,
+  ActuationStack,
+  CreateActuationStackOptions,
+  GuardedReplayOptions,
+  GuardedReplayResult,
+} from "./movement/actuation-stack.js";
 export {
   ImplausibleEpisodeError,
   PLAUSIBILITY_FEATURES,

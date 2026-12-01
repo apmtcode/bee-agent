@@ -131,11 +131,19 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       (`followFocus` retargets it to `window.focus` bounds). `reject` mode throws
       `GovernorViolationError`; `clamp` mode rewrites coordinates / delays.
       Releases are never rejected or delayed. Stack: `Governor(SafeActuator(os))`.
-- [ ] **Default actuation stack factory**: `createActuationStack(os, { window,
-      profile: "strict" | "assisted" })` returning `Governor(SafeActuator(os))`
-      with signal guard installed + sane defaults (e.g. 120 ev/s, 8 px/ms,
-      idle 2s), so `movement.replay` and any future OS actuator get one audited
-      entry point instead of hand-assembled decorators.
+- [x] **Default actuation stack factory** (`movement/actuation-stack.ts`) —
+      run 17. `createActuationStack(os, { profile, window, overrides })` builds
+      `Governor(SafeActuator(os))` + signal guard; `strict` (120 ev/s, 8 px/ms,
+      idle 2s, reject) / `assisted` (240, 15, 5s, clamp). Overrides may only
+      tighten unless `allowLoosen`. `guardedReplay()` = plausibility gate (required
+      unless `skipPlausibility: true`) → replay inside `SafeActuator.guard`, so a
+      governor rejection mid-drag still releases held input.
+- [ ] **Actuation audit log**: optional `AuditSink` on `createActuationStack`
+      that appends one JSONL line per forwarded/rejected/clamped/released event
+      (event type, coords rounded, violation kind, release reason, stack profile,
+      episode id) to `<movementRoot>/audit/<date>.jsonl`, so every real-OS
+      actuation is reviewable after the fact; `movement.replay` RPC returns the
+      audit file path. Redact `key.*` payloads by default (keys → "<key>").
 - [x] **Human-plausibility check on generated episodes**
       (`movement/plausibility.ts`) — run 16. Per-label robust (median+MAD)
       profile over peak speed, peak/mean speed, path efficiency, time-to-peak,
@@ -147,8 +155,8 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       `evaluateMovementModel` as a model-quality metric.
 - [ ] **Persist plausibility profiles beside models**: `FileMovementDatasetStore`
       should save/load `<label>.plausibility.json` (via
-      `parsePlausibilityProfile`) and `movement.replay` should require a passing
-      `assertPlausible` before handing an episode to the actuation stack.
+      `parsePlausibilityProfile`) so `movement.replay` can feed it to
+      `guardedReplay` (the gate+stack half is done in run 17).
 - [ ] Self-check telemetry: each engine run records build/test timing + pass
       counts to a small append-only metrics file to detect regressions in
       project health over time.
