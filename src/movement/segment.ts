@@ -157,6 +157,7 @@ export function segmentEpisode(episode: MovementEpisode, options: SegmentEpisode
       source: episode.source,
       screen: { ...episode.screen },
       events: withFocus,
+      ...(episode.consentGrantId ? { consentGrantId: episode.consentGrantId } : {}),
     });
     counts[draft.kind] = (counts[draft.kind] ?? 0) + 1;
   }

@@ -41,6 +41,12 @@ export type MovementEpisode = {
   source: "simulated" | "os";
   screen: ScreenSize;
   events: MovementEvent[];
+  /**
+   * Id of the consent grant that authorized recording this episode. Stamped by
+   * `FileMovementDatasetStore.append`, so revoking a grant can erase exactly the
+   * data it authorized (`purgeByGrant`). Optional for backward compatibility.
+   */
+  consentGrantId?: string;
 };
 
 const POINTER_TYPES = new Set<MovementEventType>(["pointer.move", "pointer.down", "pointer.up", "scroll"]);
@@ -116,6 +122,12 @@ export function validateMovementEpisode(value: unknown): string[] {
   }
   if (typeof episode.id !== "string" || !episode.id) errors.push("id is required");
   if (typeof episode.label !== "string" || !episode.label) errors.push("label is required");
+  if (
+    episode.consentGrantId !== undefined &&
+    (typeof episode.consentGrantId !== "string" || episode.consentGrantId.length === 0)
+  ) {
+    errors.push("consentGrantId must be a non-empty string when present");
+  }
   const screen = episode.screen as Record<string, unknown> | undefined;
   if (!screen || !isFiniteNumber(screen.width) || !isFiniteNumber(screen.height)) {
     errors.push("screen width/height are required");

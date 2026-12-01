@@ -526,12 +526,17 @@ export {
   FileMovementDatasetStore,
   MovementConsentError,
   movementLabelFileStem,
+  revokeConsentAndPurgeMovement,
 } from "./movement/store.js";
 export type {
   AppendEpisodesResult,
   FileMovementDatasetStoreOptions,
   MovementConsentSource,
   MovementDatasetSummary,
+  MovementProvenanceSummary,
+  MovementPurgeResult,
+  PurgeInactiveOptions,
+  RevocableConsentStore,
 } from "./movement/store.js";
 export { segmentEpisode } from "./movement/segment.js";
 export type {

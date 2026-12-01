@@ -38,8 +38,28 @@ export type MovementDatasetSummary = {
 
 export type AppendEpisodesResult = {
   grantId: string;
-  appended: Array<{ id: string; label: string }>;
+  appended: Array<{ id: string; label: string; grantId: string }>;
   rejected: Array<{ id: string; errors: string[] }>;
+};
+
+export type MovementPurgeResult = {
+  /** Episodes erased. */
+  removed: number;
+  /** Dataset files that still exist afterwards. */
+  datasets: number;
+  /** Dataset files deleted because no episodes remained. */
+  deletedFiles: number;
+};
+
+/** Episode counts per authorizing grant; `unstamped` covers legacy episodes without provenance. */
+export type MovementProvenanceSummary = {
+  byGrant: Record<string, number>;
+  unstamped: number;
+};
+
+export type PurgeInactiveOptions = {
+  /** Also erase legacy episodes that carry no `consentGrantId`. Defaults to false. */
+  includeUnstamped?: boolean;
 };
 
 export class MovementConsentError extends Error {
@@ -113,18 +133,26 @@ export class FileMovementDatasetStore {
   /** Validate and append episodes to their label's dataset. Invalid episodes are rejected individually. */
   async append(episodes: MovementEpisode[]): Promise<AppendEpisodesResult> {
     const grant = await this.requireRecordingConsent();
+    const activeIds = new Set((await this.options.consent.listActive(this.now())).map((g) => g.id));
     return await this.serialize(async () => {
       const result: AppendEpisodesResult = { grantId: grant.id, appended: [], rejected: [] };
       const byFile = new Map<string, MovementEpisode[]>();
       for (const episode of episodes) {
         const errors = validateMovementEpisode(episode);
+        // Episodes derived from earlier data (e.g. segments of a stored
+        // recording) keep their original provenance, which must still be live:
+        // data authorized by a revoked/expired grant is never re-persisted.
+        if (errors.length === 0 && episode.consentGrantId && !activeIds.has(episode.consentGrantId)) {
+          errors.push(`consent grant ${episode.consentGrantId} is no longer active`);
+        }
         if (errors.length > 0) {
           result.rejected.push({ id: String((episode as { id?: unknown })?.id ?? "?"), errors });
           continue;
         }
+        const stamped: MovementEpisode = { ...episode, consentGrantId: episode.consentGrantId ?? grant.id };
         const file = this.datasetPath(episode.label);
-        byFile.set(file, [...(byFile.get(file) ?? []), episode]);
-        result.appended.push({ id: episode.id, label: episode.label });
+        byFile.set(file, [...(byFile.get(file) ?? []), stamped]);
+        result.appended.push({ id: episode.id, label: episode.label, grantId: stamped.consentGrantId! });
       }
       for (const [file, batch] of byFile) {
         await fs.promises.mkdir(path.dirname(file), { recursive: true });
@@ -188,9 +216,58 @@ export class FileMovementDatasetStore {
   async prune(): Promise<{ removed: number; datasets: number }> {
     const policy = await this.options.policy();
     const cutoff = this.now().getTime() - policy.retainRawDays * 24 * 60 * 60 * 1000;
+    const { removed, datasets } = await this.rewriteDatasets(
+      (episode) => new Date(episode.createdAt).getTime() >= cutoff,
+    );
+    return { removed, datasets };
+  }
+
+  /**
+   * Erase every episode authorized by `grantId`. Call this when the grant is
+   * revoked (see `revokeConsentAndPurgeMovement`) so withdrawing consent also
+   * withdraws the data. Legacy episodes without provenance are untouched.
+   */
+  async purgeByGrant(grantId: string): Promise<MovementPurgeResult> {
+    if (!grantId) throw new Error("purgeByGrant requires a grant id");
+    return await this.rewriteDatasets((episode) => episode.consentGrantId !== grantId);
+  }
+
+  /**
+   * Erase episodes whose authorizing grant is no longer active (revoked or
+   * expired). Unstamped legacy episodes are kept unless `includeUnstamped`.
+   */
+  async purgeInactiveGrants(options: PurgeInactiveOptions = {}): Promise<MovementPurgeResult> {
+    const active = new Set((await this.options.consent.listActive(this.now())).map((grant) => grant.id));
+    return await this.rewriteDatasets((episode) =>
+      episode.consentGrantId ? active.has(episode.consentGrantId) : !options.includeUnstamped,
+    );
+  }
+
+  /** How many stored episodes each grant authorized. */
+  async provenance(): Promise<MovementProvenanceSummary> {
+    const summary: MovementProvenanceSummary = { byGrant: {}, unstamped: 0 };
+    for (const file of await this.datasetFiles()) {
+      for (const episode of safeDecode(await fs.promises.readFile(file, "utf8")).episodes) {
+        if (episode.consentGrantId) {
+          summary.byGrant[episode.consentGrantId] = (summary.byGrant[episode.consentGrantId] ?? 0) + 1;
+        } else {
+          summary.unstamped += 1;
+        }
+      }
+    }
+    return summary;
+  }
+
+  /**
+   * Rewrite each dataset keeping only episodes for which `keep` is true.
+   * Unparseable files are never touched; rewrites are atomic (temp + rename).
+   * Lines that fail validation are dropped on rewrite only if the file changes.
+   */
+  private async rewriteDatasets(keep: (episode: MovementEpisode) => boolean): Promise<MovementPurgeResult> {
     return await this.serialize(async () => {
       let removed = 0;
       let datasets = 0;
+      let deletedFiles = 0;
       for (const file of await this.datasetFiles()) {
         let decoded: ReturnType<typeof decodeMovementDataset>;
         try {
@@ -199,7 +276,7 @@ export class FileMovementDatasetStore {
           // Never delete a file we cannot parse; leave it for a human to inspect.
           continue;
         }
-        const kept = decoded.episodes.filter((episode) => new Date(episode.createdAt).getTime() >= cutoff);
+        const kept = decoded.episodes.filter(keep);
         const dropped = decoded.episodes.length - kept.length;
         if (dropped === 0) {
           datasets += 1;
@@ -208,6 +285,7 @@ export class FileMovementDatasetStore {
         removed += dropped;
         if (kept.length === 0) {
           await fs.promises.rm(file, { force: true });
+          deletedFiles += 1;
           continue;
         }
         const temp = `${file}.${process.pid}.tmp`;
@@ -215,7 +293,7 @@ export class FileMovementDatasetStore {
         await fs.promises.rename(temp, file);
         datasets += 1;
       }
-      return { removed, datasets };
+      return { removed, datasets, deletedFiles };
     });
   }
 
@@ -249,6 +327,27 @@ export class FileMovementDatasetStore {
     this.writeQueue = next.catch(() => undefined);
     return next;
   }
+}
+
+/** Minimal revocation surface; `FileCaptureConsentStore` satisfies it. */
+export type RevocableConsentStore = {
+  revoke(grantId: string): Promise<CaptureConsentGrant | undefined>;
+};
+
+/**
+ * Revoke a consent grant and erase the movement data it authorized, in that
+ * order: revoking first means no new recording can land under the grant while
+ * the purge runs. Returns `undefined` for `revoked` when the grant was unknown;
+ * the purge still runs so stale data can't survive a lost grant record.
+ */
+export async function revokeConsentAndPurgeMovement(
+  consent: RevocableConsentStore,
+  store: FileMovementDatasetStore,
+  grantId: string,
+): Promise<{ revoked: CaptureConsentGrant | undefined; purge: MovementPurgeResult }> {
+  const revoked = await consent.revoke(grantId);
+  const purge = await store.purgeByGrant(grantId);
+  return { revoked, purge };
 }
 
 function safeDecode(raw: string): ReturnType<typeof decodeMovementDataset> {

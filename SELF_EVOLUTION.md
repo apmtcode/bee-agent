@@ -6,6 +6,40 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-01 (run 21, local) — Consent-provenance purge for movement datasets
+
+**Audited:** `src/movement/store.ts` against the capture consent model
+(`src/capture/consent-store.ts`). `append()` returned the authorizing `grantId`
+but never persisted it, so revoking a consent grant could not erase the raw
+input data it authorized — withdrawing consent did not withdraw the data.
+(Rotated off hermes ports this run to advance standing objective #2.)
+
+**Changed (additive, backward compatible):**
+- `MovementEpisode.consentGrantId?` (validated non-empty string when present;
+  legacy episodes without it still decode).
+- `FileMovementDatasetStore.append` stamps each episode with the authorizing
+  grant; derived episodes (e.g. `segmentEpisode` output, which now propagates
+  the stamp) keep their original provenance and are **rejected** if that grant is
+  no longer active — revoked data can't be laundered back in under a new grant.
+- `purgeByGrant(grantId)`, `purgeInactiveGrants({ includeUnstamped })`,
+  `provenance()` (counts per grant + unstamped). `prune` refactored onto a shared
+  atomic `rewriteDatasets(keep)` (unparseable files still never touched).
+- `revokeConsentAndPurgeMovement(consent, store, grantId)` — revoke first (no
+  new writes under the grant), then purge.
+
+**Test results:** +6 tests (`movement/provenance.test.ts`). Build ✅,
+`typecheck:src` clean, full `tsc` unchanged at 69. Suite **279/279**, 3
+consecutive green runs; one earlier run showed a single unrelated transient
+failure that did not reproduce (flake sentinel in ROADMAP is still warranted).
+
+**New idea (logged to ROADMAP):** *Consent receipts* — on every purge, write a
+signed (HMAC with a local key) JSON receipt to `<movementRoot>/receipts/`
+recording grantId, counts erased per label, and dataset hashes before/after, so
+a user can verify after the fact that revocation actually erased their data,
+without the receipt itself containing any input events.
+
+---
+
 ## 2026-12-01 (run 20, local) — Tool-call loop guardrails + iteration budget ported from hermes-agent
 
 **Audited:** `hermes-agent/agent/tool_guardrails.py` (475 lines),

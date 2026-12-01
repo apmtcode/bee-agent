@@ -125,10 +125,16 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       need an active grant at tier `app`/`full`; training reads need
       `allowTrainingExport`; `prune()` enforces `retainRawDays` and never deletes
       unparseable files.
-- [ ] **Consent-provenance purge**: stamp each stored episode with the
-      authorizing `grantId` (store returns it today but doesn't persist it) and
-      add `purgeByGrant(grantId)` so revoking a consent grant can erase exactly
-      the data it authorized — the hook `consent.revoke` should call.
+- [x] **Consent-provenance purge** — run 21. Episodes carry `consentGrantId`
+      (stamped on append, propagated by `segmentEpisode`); `purgeByGrant`,
+      `purgeInactiveGrants`, `provenance()`, `revokeConsentAndPurgeMovement`.
+      Derived episodes from a no-longer-active grant are rejected on append.
+- [ ] Call `revokeConsentAndPurgeMovement` from the `consent.revoke` control-plane
+      handler when a movement store is configured, and return the purge counts.
+- [ ] **Consent receipts**: each purge writes an HMAC-signed JSON receipt to
+      `<movementRoot>/receipts/` (grantId, per-label erased counts, dataset
+      sha256 before/after, timestamp) — verifiable proof of erasure that contains
+      no input events; `movement.receipts.list` RPC.
 - [ ] Wire into control plane: `movement.record.start/stop`, `movement.train`,
       `movement.generate`, `movement.replay` (dry-run via RecordingActuator by
       default; real actuation needs explicit opt-in) + CLI `movement` command.
