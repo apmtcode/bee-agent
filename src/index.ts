@@ -492,6 +492,25 @@ export type {
 export { RecordingActuator, replayEpisode } from "./movement/replay.js";
 export { SafeActuator } from "./movement/safe-actuator.js";
 export { GovernedActuator, GovernorViolationError } from "./movement/governor.js";
+export {
+  ImplausibleEpisodeError,
+  PLAUSIBILITY_FEATURES,
+  assertPlausible,
+  assessPlausibility,
+  episodeKinematics,
+  fitPlausibilityProfile,
+  parsePlausibilityProfile,
+} from "./movement/plausibility.js";
+export type {
+  AssessPlausibilityOptions,
+  EpisodeKinematics,
+  FeatureStats as PlausibilityFeatureStats,
+  FitPlausibilityOptions,
+  LabelPlausibilityProfile,
+  PlausibilityAssessment,
+  PlausibilityFeature,
+  PlausibilityProfile,
+} from "./movement/plausibility.js";
 export type {
   GovernedActuatorOptions,
   GovernorStats,

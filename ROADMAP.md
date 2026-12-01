@@ -136,10 +136,19 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       with signal guard installed + sane defaults (e.g. 120 ev/s, 8 px/ms,
       idle 2s), so `movement.replay` and any future OS actuator get one audited
       entry point instead of hand-assembled decorators.
-- [ ] **Human-plausibility check on generated episodes**: before replay, score a
-      generated episode against the dataset's velocity/jerk distribution (from
-      `TemplateMovementModel` training data) and refuse outliers — catches model
-      bugs offline, complementing the governor's online limits.
+- [x] **Human-plausibility check on generated episodes**
+      (`movement/plausibility.ts`) — run 16. Per-label robust (median+MAD)
+      profile over peak speed, peak/mean speed, path efficiency, time-to-peak,
+      sample rate; hard vetoes for zero-time teleports, off-screen input,
+      reversed time. `assertPlausible` throws `ImplausibleEpisodeError`.
+- [ ] **Plausibility-guided rejection sampling**: on gate failure, regenerate
+      with seeded perturbations (time warp, path bow) and return the first
+      passing candidate (bounded attempts); report rejection rate in
+      `evaluateMovementModel` as a model-quality metric.
+- [ ] **Persist plausibility profiles beside models**: `FileMovementDatasetStore`
+      should save/load `<label>.plausibility.json` (via
+      `parsePlausibilityProfile`) and `movement.replay` should require a passing
+      `assertPlausible` before handing an episode to the actuation stack.
 - [ ] Self-check telemetry: each engine run records build/test timing + pass
       counts to a small append-only metrics file to detect regressions in
       project health over time.

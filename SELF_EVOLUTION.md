@@ -6,6 +6,45 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-11-30 (run 16, local) — Offline human-plausibility gate for generated movements
+
+**Audited:** ROADMAP innovation backlog + `movement/model.ts` / `governor.ts`.
+The governor bounds rate/speed/region *online*, but nothing checked whether a
+generated episode *moves like a human* before replay — a model bug producing a
+constant-velocity "lerp", a zero-time teleport, or a wild detour would pass
+every online limit as long as it stayed slow and in-region.
+
+**Changed (additive, new `src/movement/plausibility.ts`, barrel-exported):**
+- `episodeKinematics(episode)`: pointer features — `peakSpeed`,
+  `peakToMeanSpeed` (minimum-jerk ≈ 1.8–1.9, robots ≈ 1.0), `pathEfficiency`,
+  `timeToPeak`, `sampleRateHz` — plus hard-veto signals (zero-time jump px,
+  off-screen events, reversed timestamps).
+- `fitPlausibilityProfile(episodes, { minDemonstrations })`: per-label robust
+  stats (median + MAD), labels with too few demos are skipped.
+- `assessPlausibility(profile, episode, opts)`: robust z-scores with a 5%
+  relative spread floor (so near-identical synthetic demos don't make the band
+  zero-width), `maxScore`/`featureMaxScore`/`ignore`/`allowUnknownLabel`;
+  returns reasons + worst feature. `assertPlausible` throws
+  `ImplausibleEpisodeError`; `parsePlausibilityProfile` validates JSON artifacts.
+
+**Calibration note:** with a 10% spread floor a robotic lerp scored only 4.5 on
+peak/mean speed (accepted on that feature); 5% rejects it at ~9 while held-out
+demos and `TemplateMovementModel` retargeted output still pass.
+
+**Test results:** +6 tests (`plausibility.test.ts`): held-out + model output
+accepted, robotic path rejected, teleport/off-screen/reversed-time vetoed,
+unknown-label / ignore / per-feature limits, JSON round-trip. Movement suite
+48/48 ×3. Build ✅, `typecheck:src` clean, full `tsc` unchanged at 69. Full
+suite **222/222**.
+
+**New idea (logged to ROADMAP):** *Plausibility-guided rejection sampling* —
+when the template model's output fails the gate, regenerate with small
+seeded perturbations (time warp, bow) and keep the first candidate that passes,
+turning the gate from a refusal into a self-correcting generator; the rejection
+rate becomes a free model-quality metric for the eval harness.
+
+---
+
 ## 2026-10-31 (run 15, local) — `GovernedActuator`: rate / velocity / region governor
 
 **Audited:** ROADMAP innovation backlog + `movement/replay.ts` / `safe-actuator.ts`.
