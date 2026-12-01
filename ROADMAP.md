@@ -71,8 +71,17 @@ unchecked items are queued. Keep this richer than you found it each run.
 - [~] Audit `hermes-agent` (largest reference tree) for orchestration/tooling
       gaps. Run 18 ported `agent/redact.py` → `src/shared/redact.ts`. Run 19
       ported `error_classifier.py` + `retry_utils.py`. Next candidates in
-      `hermes-agent/agent/`: `context_compressor.py`, `tool_guardrails.py`,
-      `iteration_budget.py`.
+      `hermes-agent/agent/`: `context_compressor.py`. Run 20 ported
+      `tool_guardrails.py` + `iteration_budget.py`.
+- [x] **Tool-call loop guardrails + iteration budget**
+      (`shared/tool-guardrails.ts`) — run 20. Exact-failure / same-tool-failure /
+      idempotent-no-progress detection, hashed signatures, synthetic block
+      results, `IterationBudget`.
+- [ ] Wire `ToolCallGuardrailController` into the orchestrator session loop
+      (reset per turn, append guidance on warn, synthetic result on block) and
+      expose `toolLoopGuardrails` in CLI config via `toolGuardrailConfigFrom`.
+- [ ] **Loop tax**: each guardrail warning consumes an extra `IterationBudget`
+      unit so looping agents hit their cap sooner; show the tax in the status line.
 - [x] **Provider error classifier + jittered retry** (`shared/error-classifier.ts`)
       — run 19. Port of hermes `error_classifier.py` + `retry_utils.py`:
       22-reason taxonomy with recovery hints, `classifyHttpResponse`,

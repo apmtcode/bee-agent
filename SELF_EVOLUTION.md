@@ -6,6 +6,43 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-01 (run 20, local) — Tool-call loop guardrails + iteration budget ported from hermes-agent
+
+**Audited:** `hermes-agent/agent/tool_guardrails.py` (475 lines),
+`iteration_budget.py`, and `tool_result_classification.py`. bee-agent had no
+defence against the classic agent failure mode of retrying the same failing
+tool call (or re-reading the same unchanged file) until the turn burns out, and
+no per-agent iteration cap primitive.
+
+**Changed (additive, new `src/shared/tool-guardrails.ts`, barrel-exported):**
+- `ToolCallGuardrailController` — side-effect-free per-turn tracker with
+  `beforeCall` / `afterCall` / `resetForTurn` / `haltDecision`. Detects exact
+  failures (tool + canonical args), same-tool failures (any args), and
+  idempotent no-progress (read-only tool returning a canonically-identical
+  result). Warnings on by default; `block`/`halt` opt-in via `hardStopEnabled`.
+- `toolCallSignature` hashes canonical args with sha256 (recursive key sort,
+  cycle-safe) so decision metadata never contains raw argument values.
+- `classifyToolFailure` fallback (error payloads, terminal/Bash exit codes,
+  memory-full) + `fileMutationResultLanded` so a landed write is never
+  misread as a failure.
+- `toolGuardSyntheticResult` / `appendToolGuardGuidance` /
+  `toolGuardrailMetadata` result shapers; `toolGuardrailConfigFrom` tolerant
+  config parser (nested `warnAfter`/`hardStopAfter` or flat keys).
+- Tool sets cover both hermes names and Claude Code names (`Read`, `Grep`,
+  `Glob`, `WebFetch` idempotent; `Bash`, `Edit`, `Write`, `Task` mutating).
+- `IterationBudget` (consume/refund/remaining/exhausted).
+
+**Test results:** +13 tests. Build ✅, `typecheck:src` clean, full `tsc`
+unchanged at 69. Full suite **273/273** (51 files).
+
+**New idea (logged to ROADMAP):** *Guardrail-aware retry budget sharing* — feed
+`ToolCallGuardrailController` warn counts into the `IterationBudget` so each
+loop warning costs an extra iteration ("loop tax"), making a looping agent hit
+its cap sooner while productive agents are unaffected; surface the tax in the
+session status line.
+
+---
+
 ## 2026-12-01 (run 19, local) — Provider error classifier + jittered retry ported from hermes-agent
 
 **Audited:** `hermes-agent/agent/error_classifier.py` (1365 lines) and
