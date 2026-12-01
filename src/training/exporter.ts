@@ -1,4 +1,5 @@
 import { writeJsonAtomic } from "../shared/fs.js";
+import { redactSecretsDeep } from "../shared/redact.js";
 import { buildReplayManifest } from "../capture/replay.js";
 import { FileTrajectoryStore } from "../capture/trajectory-store.js";
 import { FileMemoryStore } from "../memory/memory-store.js";
@@ -11,6 +12,11 @@ export type LocalTrainingExporterOptions = {
   memory: FileMemoryStore;
   trajectories: FileTrajectoryStore;
   resolveSession?: (sessionId: string) => Promise<SessionRecord | undefined>;
+  /**
+   * Run pattern-based secret redaction over the whole manifest before it is
+   * written (defence-in-depth behind human review). Default: true.
+   */
+  redactSecrets?: boolean;
 };
 
 export type CreateReviewedExportParams = {
@@ -81,7 +87,7 @@ export class LocalTrainingExporter {
         )
       : [];
 
-    const manifest: ReviewedExportManifest = {
+    const rawManifest: ReviewedExportManifest = {
       version: 1,
       createdAt: new Date().toISOString(),
       reviewedBy: params.reviewedBy,
@@ -142,6 +148,8 @@ export class LocalTrainingExporter {
       replays: replays.filter((item): item is NonNullable<typeof item> => Boolean(item)),
     };
 
+    const manifest =
+      this.options.redactSecrets === false ? rawManifest : redactSecretsDeep(rawManifest);
     await writeJsonAtomic(params.outputFile, manifest);
     return manifest;
   }

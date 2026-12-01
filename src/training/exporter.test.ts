@@ -218,4 +218,53 @@ describe("LocalTrainingExporter", () => {
     ]);
     expect(await fs.readFile(outputFile, "utf8")).toContain("apple-silicon");
   });
+
+  it("redacts secrets that slipped past review before writing the manifest", async () => {
+    const dir = await makeTempDir();
+    const memory = new FileMemoryStore(path.join(dir, "memory.json"));
+    const trajectories = new FileTrajectoryStore(path.join(dir, "trajectories.json"));
+    const leaked = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345";
+    const trajectory = buildTrajectorySpan({
+      id: randomUUID(),
+      sessionId: "sess-r",
+      observations: [{ kind: "observation", source: "operator", summary: "obs", ts: 1 }],
+      actions: [{ kind: "action", tool: "bash", summary: "act", ts: 2 }],
+      outcome: { status: "success", summary: "ok", reward: 1 },
+    });
+    await trajectories.add(trajectory);
+    await trajectories.review(trajectory.id, { status: "approved", reviewedBy: "reviewer" });
+    await memory.addItem({
+      type: "session-summary",
+      summary: `Pushed with GITHUB_TOKEN=${leaked}`,
+      sourceSessionId: "sess-r",
+      sourceTrajectoryId: trajectory.id,
+    });
+    const candidate = await memory.addSkillCandidate({
+      title: "Push",
+      summary: `curl -H "Authorization: token ${leaked}"`,
+      sourceTrajectoryIds: [trajectory.id],
+      confidence: 0.9,
+    });
+    await memory.reviewSkillCandidate(candidate.id, "reviewed", "ok");
+    await memory.promoteSkill(candidate.id);
+
+    const outputFile = path.join(dir, "export.json");
+    const manifest = await new LocalTrainingExporter({ memory, trajectories }).createReviewedExport({
+      reviewedBy: "operator",
+      purpose: "test",
+      outputFile,
+    });
+    expect(manifest.promotedSkills).toHaveLength(1);
+    expect(manifest.memories).toHaveLength(1);
+    expect(JSON.stringify(manifest)).not.toContain(leaked);
+    expect(await fs.readFile(outputFile, "utf8")).not.toContain(leaked);
+    expect(manifest.promotedSkills[0]?.id).toBeTruthy();
+
+    const raw = await new LocalTrainingExporter({ memory, trajectories, redactSecrets: false }).createReviewedExport({
+      reviewedBy: "operator",
+      purpose: "test",
+      outputFile: path.join(dir, "raw.json"),
+    });
+    expect(JSON.stringify(raw)).toContain(leaked);
+  });
 });

@@ -68,8 +68,22 @@ unchecked items are queued. Keep this richer than you found it each run.
       `hermes-agent`, `claw-code`, `claude-code` to make parity gaps explicit and
       trackable instead of rediscovered each run.
 - [ ] Audit `openclaw` for control-plane/transport features bee-agent lacks.
-- [ ] Audit `hermes-agent` (largest reference tree) for orchestration/tooling
-      gaps.
+- [~] Audit `hermes-agent` (largest reference tree) for orchestration/tooling
+      gaps. Run 18 ported `agent/redact.py` → `src/shared/redact.ts`. Next
+      candidates seen in `hermes-agent/agent/`: `error_classifier.py` (provider
+      error taxonomy → retry/fallback decisions), `retry_utils.py` (jittered
+      backoff), `context_compressor.py`, `tool_guardrails.py`,
+      `iteration_budget.py`.
+- [x] **Secret redaction** (`shared/redact.ts`) — run 18. Prefix/env/JSON/
+      header/PEM/connstr/userinfo/JWT patterns, `redactSecretsDeep`, wired into
+      `LocalTrainingExporter` (default on).
+- [ ] Apply `redactSecrets` to transcript writes (`JsonlTranscriptStore`), CLI
+      log output, and background-task output files, each behind an option that
+      defaults on.
+- [ ] **Secret-leak tripwire on outbound channels**: `findSecrets` on every
+      control-plane delivery (webhook chat, push, delivery targets) and tool
+      result entering LLM context; redact + emit `security.secret_leak` on the
+      kernel event bus (kind + offset only, never the value).
 - [ ] Audit `claude-code` reference for slash-command / hook coverage gaps.
 
 ## Local-movement learning subsystem

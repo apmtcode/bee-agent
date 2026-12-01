@@ -6,6 +6,43 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-01 (run 18, local) — Secret redaction ported from hermes-agent
+
+**Audited:** `hermes-agent/agent/` (capability parity, objective 1) — specifically
+`redact.py`. bee-agent had *no* pattern-based secret redaction: its capture/
+training pipeline relied only on reviewer-supplied `redacted*` fields, so an API
+key echoed by a tool, an `Authorization:` header in a curl transcript, or a DB
+connection string a reviewer missed went straight into exported training
+manifests. Runs 11–17 were all movement work; this rebalances toward parity.
+
+**Changed (additive, new `src/shared/redact.ts`, barrel-exported):**
+- `redactSecrets(text, { codeFile?, kinds? })`: vendor-prefixed tokens (29
+  prefixes incl. sk-, ghp_, github_pat_, AKIA, xox*, hf_, glpat-, vercel_…),
+  secret ENV assignments, JSON secret fields, `[Proxy-]Authorization` (any
+  scheme), `x-api-key`-style headers, Telegram bot tokens, PEM private keys,
+  DB connection-string passwords, URL userinfo, JWTs. Each regex gated behind a
+  substring pre-check (prefix screen auto-derived from the pattern list).
+  URL query strings deliberately untouched (magic links / OAuth callbacks).
+- `maskSecret` (6/4 head-tail, short → `***`), `findSecrets`/`containsSecrets`
+  (detect without modifying), `redactSecretsDeep` (cycle-safe deep copy;
+  camelCase-aware exact sensitive-key masking so `apiKey` masks but
+  `tokenCount`/`sessionId` don't).
+- `LocalTrainingExporter` now runs `redactSecretsDeep` over every manifest
+  before writing (opt-out `redactSecrets: false`).
+
+**Test results:** +13 tests (`shared/redact.test.ts` 12, exporter 1 — leaked
+`ghp_` in a memory summary and a skill's curl header never reaches the file).
+Build ✅, `typecheck:src` clean, full `tsc` unchanged at 69. Full suite
+**241/241** (49 files).
+
+**New idea (logged to ROADMAP):** *Secret-leak tripwire on outbound channels* —
+run `findSecrets` on every message the control plane delivers (webhook chat,
+push, delivery targets) and on tool results before they enter the LLM context;
+on a hit, redact + emit a `security.secret_leak` event on the kernel event bus
+with kind/position (never the value), so leaks are both blocked and visible.
+
+---
+
 ## 2026-12-01 (run 17, local) — Audited actuation stack factory + `guardedReplay`
 
 **Audited:** ROADMAP innovation backlog + `movement/{replay,safe-actuator,governor,plausibility}.ts`.

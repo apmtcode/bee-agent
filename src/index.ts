@@ -382,6 +382,19 @@ export {
   type TeammateStatus,
 } from "./orchestrator/operator-runtime.js";
 export {
+  containsSecrets,
+  findSecrets,
+  maskSecret,
+  redactSecrets,
+  redactSecretsDeep,
+  SENSITIVE_KEYS,
+  type MaskOptions,
+  type RedactDeepOptions,
+  type RedactOptions,
+  type SecretFinding,
+  type SecretKind,
+} from "./shared/redact.js";
+export {
   LocalTrainingExporter,
   type CreateReviewedExportParams,
   type LocalTrainingExporterOptions,
