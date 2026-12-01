@@ -395,6 +395,20 @@ export {
   type SecretKind,
 } from "./shared/redact.js";
 export {
+  classifyApiError,
+  classifyHttpResponse,
+  extractStatusCode,
+  jitteredBackoff,
+  parseRetryAfter,
+  retryWithClassification,
+  RetryExhaustedError,
+  type BackoffOptions,
+  type ClassifiedError,
+  type ClassifyContext,
+  type FailoverReason,
+  type RetryOptions,
+} from "./shared/error-classifier.js";
+export {
   LocalTrainingExporter,
   type CreateReviewedExportParams,
   type LocalTrainingExporterOptions,

@@ -69,11 +69,21 @@ unchecked items are queued. Keep this richer than you found it each run.
       trackable instead of rediscovered each run.
 - [ ] Audit `openclaw` for control-plane/transport features bee-agent lacks.
 - [~] Audit `hermes-agent` (largest reference tree) for orchestration/tooling
-      gaps. Run 18 ported `agent/redact.py` → `src/shared/redact.ts`. Next
-      candidates seen in `hermes-agent/agent/`: `error_classifier.py` (provider
-      error taxonomy → retry/fallback decisions), `retry_utils.py` (jittered
-      backoff), `context_compressor.py`, `tool_guardrails.py`,
+      gaps. Run 18 ported `agent/redact.py` → `src/shared/redact.ts`. Run 19
+      ported `error_classifier.py` + `retry_utils.py`. Next candidates in
+      `hermes-agent/agent/`: `context_compressor.py`, `tool_guardrails.py`,
       `iteration_budget.py`.
+- [x] **Provider error classifier + jittered retry** (`shared/error-classifier.ts`)
+      — run 19. Port of hermes `error_classifier.py` + `retry_utils.py`:
+      22-reason taxonomy with recovery hints, `classifyHttpResponse`,
+      `jitteredBackoff`, `retryWithClassification` (Retry-After aware, abortable).
+- [ ] Wire `retryWithClassification` into `forwardAnthropicMessagesRequest`
+      (non-stream path only; opt-in `retry` option) and surface
+      `ClassifiedError` in control-plane error responses instead of raw status.
+- [ ] **Provider health ledger**: per-(provider, model) rolling ledger of
+      `ClassifiedError` reasons feeding `platform-breaker-store` (open breaker on
+      repeated overloaded/rate_limit; skip fallbacks known billing/auth) +
+      `providers.health` RPC.
 - [x] **Secret redaction** (`shared/redact.ts`) — run 18. Prefix/env/JSON/
       header/PEM/connstr/userinfo/JWT patterns, `redactSecretsDeep`, wired into
       `LocalTrainingExporter` (default on).

@@ -6,6 +6,50 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-01 (run 19, local) — Provider error classifier + jittered retry ported from hermes-agent
+
+**Audited:** `hermes-agent/agent/error_classifier.py` (1365 lines) and
+`retry_utils.py`. bee-agent had no central notion of *why* a provider call
+failed: `anthropic-client.ts` just relays status codes and nothing retried with
+backoff, so a deterministic failure (content-policy refusal, bad parameter,
+exhausted billing) would be retried as eagerly as a 529, and concurrent sessions
+would retry a rate-limited provider in lock-step.
+
+**Changed (additive, new `src/shared/error-classifier.ts`, barrel-exported):**
+- `classifyApiError(err, ctx)` → `ClassifiedError { reason, retryable,
+  shouldCompress, shouldRotateCredential, shouldFallback, retryAfterMs, … }`
+  over 22 `FailoverReason`s. Hermes' priority pipeline: provider signatures
+  (content policy, thinking signature, long-context tier, OAuth 1M beta,
+  llama.cpp grammar) → status (402 transient-vs-billing, 403 key-limit=billing,
+  generic 404=unknown, 5xx request-validation=fail-fast) → body error code →
+  message patterns → SSL → disconnect (+large session → overflow) → transport.
+  TS adaptations: status walks `.cause`; reads `status`/`statusCode`/
+  `response.status`; Node/undici transport codes (`ECONNRESET`,
+  `UND_ERR_*`, `fetch failed`); Anthropic `overloaded_error`/`rate_limit_error`/
+  `authentication_error` codes; 408/504 → timeout; `AbortError` → `aborted`
+  (never retried); `Retry-After` from plain or `Headers` objects.
+- `classifyHttpResponse({status, headers, body})` for non-throwing forwarders
+  like `forwardAnthropicMessagesRequest`.
+- `jitteredBackoff` (min(base·2^(n-1), max) + U(0, ratio·delay), injectable RNG),
+  `parseRetryAfter` (seconds or HTTP-date).
+- `retryWithClassification(fn, opts)`: retries only classified-retryable
+  failures; `Retry-After` wins when longer, capped by `maxWaitMs`; abortable
+  sleep; throws `RetryExhaustedError` carrying the classification + `cause`.
+
+**Test results:** +19 tests (`shared/error-classifier.test.ts`). Build ✅,
+`typecheck:src` clean, full `tsc` unchanged at 69. Full suite **260/260**
+(50 files).
+
+**New idea (logged to ROADMAP):** *Provider health ledger* — feed every
+`ClassifiedError` into a per-(provider, model) rolling ledger (reason counts,
+last `retryAfterMs`, consecutive failures) that the existing
+`platform-breaker-store` can consult: open a breaker on repeated
+`overloaded`/`rate_limit`, skip a fallback candidate already known to be
+`billing`/`auth`, and expose it as `providers.health` RPC so operators see why
+calls are being rerouted.
+
+---
+
 ## 2026-12-01 (run 18, local) — Secret redaction ported from hermes-agent
 
 **Audited:** `hermes-agent/agent/` (capability parity, objective 1) — specifically
