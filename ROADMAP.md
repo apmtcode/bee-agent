@@ -18,6 +18,10 @@ unchecked items are queued. Keep this richer than you found it each run.
 - [ ] **Flake sentinel in the pre-push self-check**: run `vitest run` twice each
       cycle and only treat the suite as green if *both* pass — a single lucky run
       must not gate a push (the exact failure mode run 9 fixed).
+- [ ] **Fix `gateway-transport.test.ts` reconnect-replay flake** (~1/20 runs):
+      "replays only missed events after reconnect cursor and reports healthy
+      status after pong" fails with `expected first event timestamp` —
+      likely wall-clock/ordering race; inject a clock. Seen run 28.
 - [ ] **Test-spawn lint**: flag `startBackgroundTask` / real `spawn` in `*.test.ts`
       that don't inject a spawn stub, so subprocess-race flakiness can't return.
 - [ ] **Pay down typecheck debt** (surfaced by the `typecheck` script). Full
@@ -73,7 +77,20 @@ unchecked items are queued. Keep this richer than you found it each run.
       ported `error_classifier.py` + `retry_utils.py`. Next candidates in
       `hermes-agent/agent/`: `context_compressor.py`. Run 20 ported
       `tool_guardrails.py` + `iteration_budget.py`. Run 22 ported `file_safety.py`.
-      Run 25 ported `rate_limit_tracker.py`.
+      Run 25 ported `rate_limit_tracker.py`. Run 28 ported `think_scrubber.py`.
+      Next small candidates: `subdirectory_hints.py` (270), `title_generator.py`
+      (196), `message_sanitization.py` (444), `prompt_caching.py` (79).
+- [x] **Streaming think-block scrubber** (`shared/think-scrubber.ts`) — run 28.
+      Port of hermes `think_scrubber.py` + bee-agent `onReasoning` sidecar,
+      `splitThinkBlocks`, `scrubThinkStream`, `extraTagNames`.
+- [ ] Wire `StreamingThinkScrubber` into every non-Anthropic text stream path
+      (session-stream deltas, webhook chat replies, TTS/ACP-style consumers),
+      `reset()` per turn; persist `reasoning` to the transcript as a separate
+      `reasoning` entry (redacted) and never to delivery channels.
+- [ ] **Reasoning budget tripwire**: if the sidecar counts > N reasoning tokens
+      with zero visible output in a turn, abort the stream and retry with a
+      non-reasoning fallback / lower temperature instead of burning to
+      max_tokens; surface as a `ClassifiedError` reason.
 - [x] **Provider rate-limit tracker** (`shared/rate-limit-tracker.ts`) — run 25.
       Port of hermes `rate_limit_tracker.py` (x-ratelimit-* incl. `-1h`
       buckets, `/usage` bar display, compact status line) extended with

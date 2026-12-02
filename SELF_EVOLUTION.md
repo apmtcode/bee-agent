@@ -6,6 +6,49 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-02 (run 28, local): Streaming think-block scrubber (hermes port) with reasoning sidecar
+
+**Audited:** `hermes-agent/agent/` for small, self-contained gaps. I skipped
+`context_compressor.py` (2.6k lines, too big for one run) and picked
+`think_scrubber.py`. bee-agent had no defence against reasoning models
+(MiniMax, DeepSeek-R1, QwQ, local GGUFs) that put `<think>…</think>` inline in
+text deltas. Any OpenAI-compatible or local provider stream would show the
+model's chain of thought to the user, and a per-delta regex can't fix this
+because tags arrive split across deltas.
+
+**Changed (additive; new `src/shared/think-scrubber.ts`, barrel-exported):**
+- `StreamingThinkScrubber`: `feed(delta)` / `flush()` / `reset()` state machine.
+  It handles `<think>`, `<thinking>`, `<reasoning>`, `<thought>` and
+  `<REASONING_SCRATCHPAD>` case-insensitively, and holds back partial tags
+  across deltas. Unterminated opens are only honoured at a block boundary, so
+  prose that mentions `<think>` survives. Closed pairs are always removed,
+  orphan close tags are stripped, and a block still open at end of stream is
+  discarded (fail-closed).
+- bee-agent extension: suppressed reasoning goes to an `onReasoning(chunk)`
+  sidecar and builds up in `scrubber.reasoning`, instead of being discarded. A
+  verbose UI or transcript can keep the model's thinking without it reaching
+  the visible stream. `extraTagNames` adds custom tags (input is sanitised).
+- Helpers: `stripThinkBlocks(text)`, `splitThinkBlocks(text)` →
+  `{ visible, reasoning }`, and `scrubThinkStream(asyncIterable)`, an async
+  generator whose return value is the reasoning.
+
+**Test results:** +16 tests (`shared/think-scrubber.test.ts`), including a
+check that every two-way split of a tagged string gives the same output,
+char-by-char streaming, the MiniMax tag-per-delta regression, the
+prose-mention guard, and sidecar ordering. Build ✅, `typecheck:src` clean,
+full `tsc` unchanged at 69. Suite **351/351**. I ran it about 20 times: one
+failure was a **pre-existing flake** in `control-plane/gateway-transport.test.ts`
+("replays only missed events after reconnect cursor…", `expected first event
+timestamp`). That test is unrelated to this change and is logged in ROADMAP.
+
+**New idea (logged to ROADMAP):** *Reasoning budget tripwire*. The sidecar
+already counts suppressed reasoning per turn. When a model spends more than N
+tokens thinking with no visible output (a runaway or looping think block),
+abort the stream early and retry with lower temperature or a non-reasoning
+fallback model, instead of waiting for max_tokens.
+
+---
+
 ## 2026-12-02 (run 27, local): Pacing-aware retry joins rate-limit tracker to the retry loop
 
 **Audited:** the two hermes-agent ports from runs 19 and 25

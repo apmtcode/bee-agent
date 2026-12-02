@@ -468,6 +468,15 @@ export {
   type RateLimitState,
 } from "./shared/rate-limit-tracker.js";
 export {
+  scrubThinkStream,
+  splitThinkBlocks,
+  StreamingThinkScrubber,
+  stripThinkBlocks,
+  THINK_TAG_NAMES,
+  type StreamingThinkScrubberOptions,
+  type StripThinkResult,
+} from "./shared/think-scrubber.js";
+export {
   LocalTrainingExporter,
   type CreateReviewedExportParams,
   type LocalTrainingExporterOptions,
