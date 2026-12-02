@@ -432,6 +432,22 @@ export {
   type ToolGuardrailDecision,
 } from "./shared/tool-guardrails.js";
 export {
+  AGENT_CREDENTIAL_FILES,
+  AGENT_TOKEN_DIRS,
+  AGENT_WRITE_PROTECTED_DIRS,
+  BLOCKED_PROJECT_ENV_BASENAMES,
+  checkFileAccess,
+  classifySandboxMirrorTarget,
+  FileSafetyPolicy,
+  lenientRealpath,
+  type CheckFileAccessOptions,
+  type FileAccessOp,
+  type FileSafetyCode,
+  type FileSafetyOptions,
+  type FileSafetyVerdict,
+  type SandboxMirrorMatch,
+} from "./shared/file-safety.js";
+export {
   LocalTrainingExporter,
   type CreateReviewedExportParams,
   type LocalTrainingExporterOptions,

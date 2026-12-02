@@ -72,7 +72,7 @@ unchecked items are queued. Keep this richer than you found it each run.
       gaps. Run 18 ported `agent/redact.py` → `src/shared/redact.ts`. Run 19
       ported `error_classifier.py` + `retry_utils.py`. Next candidates in
       `hermes-agent/agent/`: `context_compressor.py`. Run 20 ported
-      `tool_guardrails.py` + `iteration_budget.py`.
+      `tool_guardrails.py` + `iteration_budget.py`. Run 22 ported `file_safety.py`.
 - [x] **Tool-call loop guardrails + iteration budget**
       (`shared/tool-guardrails.ts`) — run 20. Exact-failure / same-tool-failure /
       idempotent-no-progress detection, hashed signatures, synthetic block
@@ -103,6 +103,16 @@ unchecked items are queued. Keep this richer than you found it each run.
       control-plane delivery (webhook chat, push, delivery targets) and tool
       result entering LLM context; redact + emit `security.secret_leak` on the
       kernel event bus (kind + offset only, never the value).
+- [x] **File-access safety policy** (`shared/file-safety.ts`) — run 22. Port of
+      hermes `file_safety.py`: write/read denylists, agent secret stores, safe
+      write root, sandbox/container-mirror soft guards, symlink-aware lenient
+      realpath, structured verdicts.
+- [ ] Enforce `FileSafetyPolicy` in every file-writing/reading tool path (and
+      the training exporter's output dir); surface denials as tool-result errors
+      with the verdict `code`; config key `fileSafety.safeWriteRoot`.
+- [ ] **Denial-driven trust decay**: count hard file-safety denials as strikes in
+      `ToolCallGuardrailController`; N strikes per turn halts the turn and emits
+      `security.probe_detected` (codes only) on the kernel event bus.
 - [ ] Audit `claude-code` reference for slash-command / hook coverage gaps.
 
 ## Local-movement learning subsystem

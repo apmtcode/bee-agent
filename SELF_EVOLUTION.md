@@ -6,6 +6,42 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-01 (run 22, local) — File-access safety policy ported from hermes-agent
+
+**Audited:** `hermes-agent/agent/file_safety.py` (623 lines). bee-agent had no
+guard stopping file tools from writing `~/.ssh/authorized_keys`, `~/.aws/*`,
+`/etc/sudoers`, or reading the agent's own credential stores / project `.env`
+files — a prompt-injected agent could plant an SSH key with one write call.
+
+**Changed (additive, new `src/shared/file-safety.ts`, barrel-exported):**
+- `FileSafetyPolicy.check(op, path)` → structured `FileSafetyVerdict`
+  (`allowed`, stable `code`, `hard`/`soft` severity, model-facing message,
+  `resolvedPath`). Write denylist (exact credential files + credential dirs),
+  agent secret stores (`.credentials.json`, `auth.json`, `.env`, …) and
+  `mcp-tokens/`/`pairing/` dirs, optional safe write root
+  (`safeWriteRoot` / `BEE_WRITE_SAFE_ROOT`, explicit `null` overrides env), read
+  denylist for project `.env*` variants (`.env.example` allowed).
+- Soft guards (bypass with `allowSoft` only): sandbox-mirror path shape
+  `…/sandboxes/<backend>/<task>/home/<agentDir>/…` and declared container
+  mirror prefix. Hard denials never bypass.
+- Improvements over the reference: fully injectable (home, agent homes, cwd,
+  env, realpath) for hermetic tests; relative paths anchored at an explicit
+  `cwd`; `lenientRealpath` resolves missing tails through the nearest existing
+  ancestor so a symlink into `~/.ssh` can't launder a *new-file* write. Skipped
+  hermes' cross-profile guard (bee-agent has no profile concept).
+
+**Test results:** +15 tests (`shared/file-safety.test.ts`). Build ✅,
+`typecheck:src` clean, full `tsc` unchanged at 69. Suite **294/294**, 2
+consecutive green runs.
+
+**New idea (logged to ROADMAP):** *Denial-driven trust decay* — feed every hard
+`FileSafetyVerdict` denial into the tool-loop guardrail controller as a strike;
+N strikes in one turn (an agent repeatedly probing credential paths is a strong
+prompt-injection signal) halts the turn and emits `security.probe_detected` on
+the kernel bus with the codes (never contents) so the user sees it.
+
+---
+
 ## 2026-12-01 (run 21, local) — Consent-provenance purge for movement datasets
 
 **Audited:** `src/movement/store.ts` against the capture consent model
