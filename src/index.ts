@@ -564,6 +564,23 @@ export { RecordingActuator, replayEpisode } from "./movement/replay.js";
 export { SafeActuator } from "./movement/safe-actuator.js";
 export { GovernedActuator, GovernorViolationError } from "./movement/governor.js";
 export { ACTUATION_PROFILES, createActuationStack, guardedReplay } from "./movement/actuation-stack.js";
+export {
+  ACTUATION_AUDIT_VERSION,
+  ActuationAuditLogger,
+  AuditSinkFailedError,
+  AuditingActuator,
+  FileAuditSink,
+  MemoryAuditSink,
+  redactAuditEvent,
+} from "./movement/audit.js";
+export type {
+  ActuationAuditLoggerOptions,
+  ActuationAuditRecord,
+  ActuationAuditRecordKind,
+  AuditSink,
+  AuditedEvent,
+  FileAuditSinkOptions,
+} from "./movement/audit.js";
 export type {
   ActuationProfileName,
   ActuationProfileSettings,

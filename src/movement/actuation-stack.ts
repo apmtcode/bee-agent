@@ -1,3 +1,4 @@
+import { ActuationAuditLogger, AuditingActuator, type AuditSink } from "./audit.js";
 import type { MovementEpisode } from "./events.js";
 import {
   GovernedActuator,
@@ -58,6 +59,13 @@ export type CreateActuationStackOptions = {
   clearTimer?: (handle: unknown) => void;
   onViolation?: (violation: GovernorViolation) => void;
   onRelease?: (report: SafeActuatorReleaseReport) => void;
+  /**
+   * Append one audit record per forwarded/rejected/clamped/delayed event,
+   * watchdog release, and actuator error. Key values and window titles are
+   * redacted unless `includeSensitive`. Fails closed by default: once the sink
+   * reports a write failure, new (non-release) input is refused.
+   */
+  audit?: { sink: AuditSink; includeSensitive?: boolean; failClosed?: boolean; now?: () => Date };
 };
 
 export type ActuationStack = {
@@ -67,6 +75,8 @@ export type ActuationStack = {
   readonly safe: SafeActuator;
   readonly profile: ActuationProfileName;
   readonly settings: Readonly<ActuationProfileSettings>;
+  /** Present when `audit` was configured. */
+  readonly audit?: ActuationAuditLogger;
   /** Releases all held input, detaches the signal guard, and refuses further input. Idempotent. */
   dispose(): Promise<SafeActuatorReleaseReport>;
 };
@@ -83,12 +93,35 @@ export function createActuationStack(os: InputActuator, options: CreateActuation
   if (!base) throw new Error(`unknown actuation profile "${profile}"`);
   const settings = resolveSettings(base, options.overrides ?? {}, options.allowLoosen ?? false);
 
-  const safe = new SafeActuator(os, {
+  const audit = options.audit
+    ? new ActuationAuditLogger(options.audit.sink, {
+        profile,
+        ...(options.audit.includeSensitive !== undefined ? { includeSensitive: options.audit.includeSensitive } : {}),
+        ...(options.audit.failClosed !== undefined ? { failClosed: options.audit.failClosed } : {}),
+        ...(options.audit.now ? { now: options.audit.now } : {}),
+      })
+    : undefined;
+  const userOnRelease = options.onRelease;
+  const userOnViolation = options.onViolation;
+  const onRelease = audit
+    ? (report: SafeActuatorReleaseReport) => {
+        audit.release(report);
+        userOnRelease?.(report);
+      }
+    : userOnRelease;
+  const onViolation = audit
+    ? (violation: GovernorViolation) => {
+        audit.violation(violation);
+        userOnViolation?.(violation);
+      }
+    : userOnViolation;
+
+  const safe = new SafeActuator(audit ? new AuditingActuator(os, audit) : os, {
     idleTimeoutMs: settings.idleTimeoutMs,
     ...(options.signal ? { signal: options.signal } : {}),
     ...(options.setTimer ? { setTimer: options.setTimer } : {}),
     ...(options.clearTimer ? { clearTimer: options.clearTimer } : {}),
-    ...(options.onRelease ? { onRelease: options.onRelease } : {}),
+    ...(onRelease ? { onRelease } : {}),
   });
   const governorOptions: GovernedActuatorOptions = {
     maxEventsPerSecond: settings.maxEventsPerSecond,
@@ -98,7 +131,7 @@ export function createActuationStack(os: InputActuator, options: CreateActuation
     ...(options.window ? { regions: [options.window] } : {}),
     ...(options.now ? { now: options.now } : {}),
     ...(options.sleep ? { sleep: options.sleep } : {}),
-    ...(options.onViolation ? { onViolation: options.onViolation } : {}),
+    ...(onViolation ? { onViolation } : {}),
   };
   const governor = new GovernedActuator(safe, governorOptions);
 
@@ -112,10 +145,14 @@ export function createActuationStack(os: InputActuator, options: CreateActuation
     safe,
     profile,
     settings,
+    ...(audit ? { audit } : {}),
     dispose() {
       if (!disposing) {
         detach?.();
-        disposing = safe.dispose();
+        disposing = safe.dispose().then(async (report) => {
+          await audit?.sink.flush();
+          return report;
+        });
       }
       return disposing;
     },
@@ -176,6 +213,14 @@ export async function guardedReplay(
   } else if (!skipPlausibility) {
     throw new Error("guardedReplay requires a plausibility profile (or explicit skipPlausibility: true)");
   }
-  const replay = await stack.safe.guard(() => replayEpisode(episode, stack.actuator, replayOptions));
+  const previousEpisode = stack.audit?.currentEpisode();
+  stack.audit?.setEpisode(episode.id);
+  let replay: ReplayResult;
+  try {
+    replay = await stack.safe.guard(() => replayEpisode(episode, stack.actuator, replayOptions));
+  } finally {
+    stack.audit?.setEpisode(previousEpisode);
+    await stack.audit?.sink.flush();
+  }
   return { replay, ...(assessment ? { assessment } : {}), governor: stack.governor.stats() };
 }

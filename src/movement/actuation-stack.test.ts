@@ -54,7 +54,10 @@ describe("createActuationStack", () => {
   it("assembles Governor(SafeActuator(os)) with strict defaults and a detachable signal guard", async () => {
     const os = new RecordingActuator();
     const signals = fakeSignals();
-    const stack = createActuationStack(os, { signalTarget: signals.target, ...noTimers });
+    // Fake clock: with wall-clock time the post-dispose move could trip the
+    // velocity governor (distance / ~1ms) before reaching the disposed check.
+    const clock = fakeClock();
+    const stack = createActuationStack(os, { signalTarget: signals.target, ...noTimers, now: clock.now, sleep: clock.sleep });
     expect(stack.profile).toBe("strict");
     expect(stack.settings).toEqual(ACTUATION_PROFILES.strict);
     expect(signals.count()).toBe(2);
@@ -69,6 +72,7 @@ describe("createActuationStack", () => {
     expect(stack.dispose()).toBe(first);
     await first;
     expect(signals.count()).toBe(0);
+    await clock.sleep(1000);
     await expect(stack.actuator.perform({ type: "pointer.move", t: 1, x: 1, y: 1 })).rejects.toThrow(/disposed/);
   });
 

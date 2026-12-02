@@ -187,12 +187,21 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       tighten unless `allowLoosen`. `guardedReplay()` = plausibility gate (required
       unless `skipPlausibility: true`) → replay inside `SafeActuator.guard`, so a
       governor rejection mid-drag still releases held input.
-- [ ] **Actuation audit log**: optional `AuditSink` on `createActuationStack`
-      that appends one JSONL line per forwarded/rejected/clamped/released event
-      (event type, coords rounded, violation kind, release reason, stack profile,
-      episode id) to `<movementRoot>/audit/<date>.jsonl`, so every real-OS
-      actuation is reviewable after the fact; `movement.replay` RPC returns the
-      audit file path. Redact `key.*` payloads by default (keys → "<key>").
+- [x] **Actuation audit log** (`movement/audit.ts`) — run 23. `audit: { sink }`
+      on `createActuationStack` wraps the OS actuator in `AuditingActuator`
+      (innermost, so it logs exactly what reached the machine incl. synthetic
+      releases) and chains governor/watchdog callbacks: `forwarded` / `rejected`
+      / `clamped` / `delayed` / `release` / `error` records with seq, profile,
+      episode id (set by `guardedReplay`), rounded coords, `<key>`/`<title>`
+      redaction. `FileAuditSink` → `<root>/audit/<UTC day>.jsonl` (0600),
+      latches I/O failure; **fail-closed**: a failed sink refuses new input but
+      always lets releases through.
+- [ ] `movement.replay` RPC returns `FileAuditSink.currentPath()`; add
+      `movement.audit.tail` RPC + CLI `movement audit` to review recent records.
+- [ ] **Tamper-evident audit chain**: each audit record carries
+      `prev = sha256(previous line)`; `verifyAuditChain(file)` reports the first
+      broken link, so a compromised agent can't silently delete the record of
+      what it actuated. Daily file head stores the last hash of the prior day.
 - [x] **Human-plausibility check on generated episodes**
       (`movement/plausibility.ts`) — run 16. Per-label robust (median+MAD)
       profile over peak speed, peak/mean speed, path efficiency, time-to-peak,

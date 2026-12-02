@@ -6,6 +6,45 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-01 (run 23, local) — Actuation audit log + actuation-stack flake fix
+
+**Audited:** `src/movement/actuation-stack.ts`, `governor.ts`,
+`safe-actuator.ts` against the ROADMAP innovation item "Actuation audit log".
+The real-OS actuation path had safety layers (governor, watchdog, plausibility
+gate) but left no durable record of what was actually performed on the machine.
+
+**Changed (additive, new `src/movement/audit.ts`, barrel-exported):**
+- `ActuationAuditLogger` (monotonic `seq`, ISO `ts`, profile, episode tag) +
+  `AuditSink` interface with `MemoryAuditSink` and `FileAuditSink`
+  (`<root>/audit/<YYYY-MM-DD>.jsonl`, mode 0600, serialized appends, first I/O
+  failure latched rather than thrown into the actuation path).
+- `AuditingActuator` decorator placed *innermost* (`Governor(Safe(Audit(os)))`)
+  so `forwarded` records are exactly what reached the OS, including the
+  SafeActuator's synthetic releases; actuator throws are logged as `error`.
+  **Fail-closed**: once the sink reports failure, non-release input is refused
+  (`AuditSinkFailedError`) — no audit, no actuation — but releases still pass.
+- `createActuationStack({ audit: { sink, includeSensitive?, failClosed? } })`
+  chains governor `onViolation` → `rejected`/`clamped`/`delayed` and watchdog
+  `onRelease` → `release` summary while still calling user callbacks;
+  `guardedReplay` tags records with the episode id and flushes; `dispose()`
+  flushes. `redactAuditEvent` rounds coords and redacts key values / window
+  titles by default.
+- **Fixed a pre-existing flake** in `actuation-stack.test.ts` (run 17): the
+  post-dispose `perform` used the real wall clock, so a ~0–1ms gap made the
+  velocity governor reject before the "disposed" check (~1 in 5 runs in
+  isolation). Injected the fake clock; 25/25 green afterwards.
+
+**Test results:** +7 tests (`movement/audit.test.ts`). Build ✅,
+`typecheck:src` clean, full `tsc` unchanged at 69. Suite **301/301**, 3
+consecutive green runs.
+
+**New idea (logged to ROADMAP):** *Tamper-evident audit chain* — each audit
+line carries `prev = sha256(previous line)` and `verifyAuditChain(file)` reports
+the first broken link, so an agent that actuated something can't quietly erase
+the evidence afterwards.
+
+---
+
 ## 2026-12-01 (run 22, local) — File-access safety policy ported from hermes-agent
 
 **Audited:** `hermes-agent/agent/file_safety.py` (623 lines). bee-agent had no
