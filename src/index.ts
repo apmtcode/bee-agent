@@ -639,6 +639,21 @@ export type {
   PlausibilityFeature,
   PlausibilityProfile,
 } from "./movement/plausibility.js";
+export {
+  NoPlausibleCandidateError,
+  generatePlausible,
+  measurePlausibilityRejection,
+  perturbEpisode,
+  samplePerturbation,
+} from "./movement/plausible-sampling.js";
+export type {
+  EpisodePerturbation,
+  PerturbationRanges,
+  PlausibilityRejectionReport,
+  PlausibleCandidate,
+  PlausibleGenerateOptions,
+  PlausibleGenerateResult,
+} from "./movement/plausible-sampling.js";
 export type {
   GovernedActuatorOptions,
   GovernorStats,

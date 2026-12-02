@@ -6,6 +6,49 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-02 (run 26, local): Plausibility-guided rejection sampling + persisted profiles
+
+**Audited:** the movement pipeline's generate → gate → replay path
+(`model.ts`, `plausibility.ts`, `actuation-stack.ts`, `store.ts`). The
+plausibility gate (run 16) could only refuse a generated episode. Nothing
+retried with a different candidate, and plausibility profiles had no place in
+the store, so a replay could not load the profile its model was trained with.
+
+**Changed (additive; new `src/movement/plausible-sampling.ts`, barrel-exported):**
+- `samplePerturbation(seed, ranges)` / `perturbEpisode(episode, p)` apply
+  seeded, human-shaped variation. A monotone time warp
+  (`w(p) = p + skew·sin(πp)/π + peak·sin(2πp)/2π`, with |skew|+|peak| < 1 so
+  w' > 0) reshapes the speed profile. A perpendicular bow scaled by the chord
+  bends the path, and a duration jitter changes total time. Endpoints and event
+  order are preserved, and pointer coordinates are clamped to the screen.
+- `generatePlausible(model, profile, request, opts)` assesses the raw output,
+  then perturbed candidates (attempt k uses seed+k), and returns the first that
+  passes, with its perturbation and every candidate's assessment. It stops early
+  on hard vetoes and unknown labels, since perturbation can't fix those. If no
+  candidate passes, it throws `NoPlausibleCandidateError` with the closest
+  candidate's reasons.
+- `measurePlausibilityRejection(model, profile, requests)` reports the raw
+  rejection rate, the unrecovered count, and mean attempts, as a quality metric
+  for comparing models (e.g. for future model #2).
+- `FileMovementDatasetStore.savePlausibilityProfile/loadPlausibilityProfile`
+  write `<root>/models/<name>.plausibility.json` and validate it with
+  `parsePlausibilityProfile` on both save and load. Names get the same
+  traversal guard as models.
+
+**Test results:** +7 tests (`movement/plausible-sampling.test.ts`). A
+constant-velocity "lerp" model that the gate rejects is recovered into a
+plausible drag with the same endpoints. The template model passes on the first
+attempt. Build ✅, `typecheck:src` clean, full `tsc` unchanged at 69. Suite
+**328/328** on two consecutive runs.
+
+**New idea (logged to ROADMAP):** *Learn the perturbation distribution*: fit
+the skew/peak/bow ranges per label from how the demonstrations deviate from the
+medoid template. Rejection sampling would then explore real human variance
+instead of fixed defaults, which is a cheap stochastic generator before a
+learned model #2.
+
+---
+
 ## 2026-12-02 (run 25, local): Provider rate-limit tracker + pre-flight pacing
 
 **Audited:** `hermes-agent/agent/` for small, self-contained gaps after the

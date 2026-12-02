@@ -238,14 +238,24 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       profile over peak speed, peak/mean speed, path efficiency, time-to-peak,
       sample rate; hard vetoes for zero-time teleports, off-screen input,
       reversed time. `assertPlausible` throws `ImplausibleEpisodeError`.
-- [ ] **Plausibility-guided rejection sampling**: on gate failure, regenerate
-      with seeded perturbations (time warp, path bow) and return the first
-      passing candidate (bounded attempts); report rejection rate in
-      `evaluateMovementModel` as a model-quality metric.
-- [ ] **Persist plausibility profiles beside models**: `FileMovementDatasetStore`
-      should save/load `<label>.plausibility.json` (via
-      `parsePlausibilityProfile`) so `movement.replay` can feed it to
-      `guardedReplay` (the gate+stack half is done in run 17).
+- [x] **Plausibility-guided rejection sampling**
+      (`movement/plausible-sampling.ts`) — run 26. `generatePlausible` tries
+      the raw model output, then seeded perturbations (monotone time warp
+      `p + skew·sin(πp)/π + peak·sin(2πp)/2π`, perpendicular bow, duration
+      jitter; endpoints fixed, on-screen clamp) until one passes; stops early on
+      hard vetoes / unknown label; `NoPlausibleCandidateError` keeps every
+      assessment. `measurePlausibilityRejection` reports raw rejection rate +
+      mean attempts as a model-quality metric.
+- [x] **Persist plausibility profiles beside models** — run 26.
+      `FileMovementDatasetStore.save/loadPlausibilityProfile(name)` →
+      `<root>/models/<name>.plausibility.json`, validated on save and load.
+- [ ] `guardedReplay({ resample: { model, request } })`: on plausibility
+      failure, call `generatePlausible` instead of refusing, and record the
+      accepted perturbation in the audit log's episode record.
+- [ ] **Learn the perturbation distribution**: fit `skew`/`peak`/`bow` ranges
+      from the demonstrations' own deviation from the medoid template (instead of
+      fixed defaults), so sampling explores human variance per label — a cheap
+      step toward the stochastic generative model #2.
 - [ ] Self-check telemetry: each engine run records build/test timing + pass
       counts to a small append-only metrics file to detect regressions in
       project health over time.

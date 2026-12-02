@@ -10,6 +10,7 @@ import {
   type MovementEpisode,
 } from "./events.js";
 import { TemplateMovementModel, type SerializedTemplateModel } from "./model.js";
+import { parsePlausibilityProfile, type PlausibilityProfile } from "./plausibility.js";
 
 /** Minimal consent lookup; `FileCaptureConsentStore` satisfies it. */
 export type MovementConsentSource = {
@@ -306,6 +307,23 @@ export class FileMovementDatasetStore {
   async loadModel(name: string): Promise<TemplateMovementModel | undefined> {
     const data = await readJsonFile<SerializedTemplateModel | undefined>(this.modelPath(name), undefined);
     return data ? TemplateMovementModel.fromJSON(data) : undefined;
+  }
+
+  /** `<root>/models/<name>.plausibility.json`, stored beside the model artifact of the same name. */
+  plausibilityProfilePath(name: string): string {
+    return this.modelPath(name).replace(/\.json$/, ".plausibility.json");
+  }
+
+  async savePlausibilityProfile(name: string, profile: PlausibilityProfile): Promise<string> {
+    const file = this.plausibilityProfilePath(name);
+    await writeJsonAtomic(file, parsePlausibilityProfile(profile));
+    return file;
+  }
+
+  /** Loads and validates the profile; `undefined` when none was saved. Throws on a corrupt file. */
+  async loadPlausibilityProfile(name: string): Promise<PlausibilityProfile | undefined> {
+    const data = await readJsonFile<unknown>(this.plausibilityProfilePath(name), undefined);
+    return data === undefined ? undefined : parsePlausibilityProfile(data);
   }
 
   private async datasetFiles(): Promise<string[]> {
