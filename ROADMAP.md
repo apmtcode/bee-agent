@@ -77,9 +77,23 @@ unchecked items are queued. Keep this richer than you found it each run.
       ported `error_classifier.py` + `retry_utils.py`. Next candidates in
       `hermes-agent/agent/`: `context_compressor.py`. Run 20 ported
       `tool_guardrails.py` + `iteration_budget.py`. Run 22 ported `file_safety.py`.
-      Run 25 ported `rate_limit_tracker.py`. Run 28 ported `think_scrubber.py`.
+      Run 25 ported `rate_limit_tracker.py`. Run 28 ported `think_scrubber.py`. Run 29 ported `prompt_caching.py`.
       Next small candidates: `subdirectory_hints.py` (270), `title_generator.py`
-      (196), `message_sanitization.py` (444), `prompt_caching.py` (79).
+      (196), `message_sanitization.py` (444).
+- [x] **Anthropic prompt caching** (`shared/prompt-caching.ts`) — run 29.
+      Port of hermes `prompt_caching.py` (system_and_3) for native Anthropic
+      payloads and role lists. Counts the caller's existing breakpoints so the
+      request stays at 4 or fewer, skips thinking blocks, and adds
+      `summarizeCacheUsage` (hit rate / relative cost).
+- [ ] Wire `applyAnthropicCacheControl` into orchestrator-originated Anthropic
+      calls (opt-in config `promptCache: { enabled, ttl }`; leave pure proxy
+      passthrough alone unless the client opts in via header). Record
+      `summarizeCacheUsage` per turn in the run store and show the session
+      hit rate in the status line.
+- [ ] **Cache-aware context compaction**: when compressing history, cut only
+      after the oldest live cache breakpoint so the cached prefix stays
+      byte-identical (no 1.25× rewrite). Use usage feedback to check whether
+      each compaction saved more than it cost.
 - [x] **Streaming think-block scrubber** (`shared/think-scrubber.ts`) — run 28.
       Port of hermes `think_scrubber.py` + bee-agent `onReasoning` sidecar,
       `splitThinkBlocks`, `scrubThinkStream`, `extraTagNames`.

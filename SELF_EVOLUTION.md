@@ -6,6 +6,47 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-02 (run 29, local): Anthropic prompt caching (hermes port), budget-aware
+
+**Audited:** `hermes-agent/agent/prompt_caching.py`. It applies the
+"system_and_3" layout: four `cache_control` breakpoints, one on the system
+prompt and one on each of the last 3 messages. That cuts input-token cost by
+about 75% on multi-turn sessions. bee-agent had **no** `cache_control` support
+anywhere in `src/` (grep was empty), so every proxied or orchestrated turn
+paid full input price.
+
+**Changed (additive; new `src/shared/prompt-caching.ts`, barrel-exported):**
+- `applyAnthropicCacheControl(payload, {ttl, maxBreakpoints, cacheSystem})`
+  works on the native Anthropic shape (top-level `system`, either a string or
+  a block array). It returns `{payload, added, existing}` and is pure, using
+  `structuredClone` so the input is never mutated.
+- Additions beyond hermes:
+  - The breakpoint budget counts markers the caller already placed in tools,
+    system or messages. The API rejects more than 4, and hermes would push a
+    pre-marked request past that limit.
+  - It never marks `thinking`/`redacted_thinking` blocks, which the API
+    rejects. Empty messages and messages that are only thinking blocks don't
+    use up budget.
+  - `maxBreakpoints` is capped at 4.
+- `applyRoleListCacheControl` is a faithful port of the hermes role-list
+  version, including the `tool`-role and `nativeAnthropic` handling.
+- `summarizeCacheUsage(usage, ttl)` reads `cache_read_input_tokens` and
+  `cache_creation_input_tokens` and returns hit rate plus relative prompt
+  cost. Reads cost 0.1×; writes cost 1.25× at the 5m TTL and 2× at 1h.
+
+**Test results:** +16 tests (`shared/prompt-caching.test.ts`). Suite
+**367/367**, build ✅, `typecheck:src` clean, full `tsc` unchanged at 69.
+Nothing calls the new code yet (see ROADMAP), so runtime behaviour is
+unchanged.
+
+**New idea (ROADMAP):** **Cache-aware context compaction.** When the
+compressor has to drop or summarize history, it should prefer cuts *after*
+the oldest live cache breakpoint. That keeps the cached prefix byte-identical
+and avoids a 1.25× cache rewrite. Use `summarizeCacheUsage` feedback to learn
+whether a compaction cost more in rewrites than it saved in tokens.
+
+---
+
 ## 2026-12-02 (run 28, local): Streaming think-block scrubber (hermes port) with reasoning sidecar
 
 **Audited:** `hermes-agent/agent/` for small, self-contained gaps. I skipped

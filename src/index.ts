@@ -477,6 +477,20 @@ export {
   type StripThinkResult,
 } from "./shared/think-scrubber.js";
 export {
+  applyAnthropicCacheControl,
+  applyRoleListCacheControl,
+  buildCacheMarker,
+  countCacheBreakpoints,
+  MAX_CACHE_BREAKPOINTS,
+  summarizeCacheUsage,
+  type ApplyCacheControlOptions,
+  type CacheControlMarker,
+  type CacheControlResult,
+  type CacheTtl,
+  type CacheUsageSummary,
+  type RoleMessage as CacheRoleMessage,
+} from "./shared/prompt-caching.js";
+export {
   LocalTrainingExporter,
   type CreateReviewedExportParams,
   type LocalTrainingExporterOptions,
