@@ -6,6 +6,48 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-02 (run 27, local): Pacing-aware retry joins rate-limit tracker to the retry loop
+
+**Audited:** the two hermes-agent ports from runs 19 and 25
+(`shared/error-classifier.ts`, `shared/rate-limit-tracker.ts`). They did not
+talk to each other. `retryWithClassification` slept a blind exponential backoff
+(5s base, doubling) even when the 429 response's own `x-ratelimit-*` /
+`anthropic-ratelimit-*` headers said exactly when the window reset. That meant
+waiting 5–20s for a window that reopened in 1s, or retrying early into another
+429 when the reset was longer than the backoff.
+
+**Changed (additive; opt-in, so default behaviour is unchanged):**
+- `RetryOptions.pacing = { tracker, provider, request?, preflight?, onPreflight? }`.
+  The tracker is structurally typed (`RetryPacingTracker`), so any
+  `RateLimitTracker` fits and there's no runtime import cycle.
+- On every failed attempt, `extractErrorHeaders(error)` (new, exported) pulls
+  `error.headers` or `error.response.headers` (plain object or `Headers`) and
+  feeds the tracker. This happens on the final failure too, so the state stays
+  fresh for the next caller.
+- A `rate_limit` failure with a known blocking window sleeps `reset +
+  min(1s, 10%)` jitter. A longer `Retry-After` still wins, and the wait is capped
+  by `maxWaitMs`. Other retryable errors use `max(backoff, Retry-After, pace)`,
+  so they never retry into a window that is known to be exhausted.
+- Pre-flight: before the first attempt, if the last observed state predicts a
+  block for `request`, the loop waits for the reset first (`preflight: false`
+  disables this). It only runs before attempt 1, because retry waits already
+  include the pace.
+- `onRetry` info now carries `paced` and `blockedBy`.
+
+**Test results:** +6 tests (`shared/retry-pacing.test.ts`): exact reset instead
+of backoff, jitter bound with Retry-After precedence, pre-flight wait (and
+opt-out), maxWait cap with non-rate-limit errors, exhaustion still recording
+headers, and unchanged behaviour without pacing. Build ✅, `typecheck:src`
+clean, full `tsc` unchanged at 69. Suite **335/335** on two consecutive runs.
+
+**New idea (logged to ROADMAP):** *Shared per-process tracker*. The
+control-plane server owns one `RateLimitTracker` and passes it as
+`pacing.tracker` from every provider call site, so concurrent sessions pace
+against the same observed windows. This turns N independent 429 discoveries
+into one.
+
+---
+
 ## 2026-12-02 (run 26, local): Plausibility-guided rejection sampling + persisted profiles
 
 **Audited:** the movement pipeline's generate → gate → replay path

@@ -18,6 +18,8 @@
  * Pure and dependency-free; randomness, sleeping and clocks are injectable.
  */
 
+import type { HeaderSource, PacingDecision, PacingRequest, RateLimitBucketKey } from "./rate-limit-tracker.js";
+
 export type FailoverReason =
   | "auth"
   | "auth_permanent"
@@ -613,10 +615,58 @@ export type RetryOptions = BackoffOptions & {
   classifyContext?: ClassifyContext;
   /** Override retry decision (default: `classified.retryable`). */
   shouldRetry?: (classified: ClassifiedError, attempt: number) => boolean;
-  onRetry?: (info: { attempt: number; delayMs: number; classified: ClassifiedError; error: unknown }) => void;
+  onRetry?: (info: {
+    attempt: number;
+    delayMs: number;
+    classified: ClassifiedError;
+    error: unknown;
+    /** True when the wait came from observed rate-limit windows rather than backoff. */
+    paced?: boolean;
+    blockedBy?: RateLimitBucketKey;
+  }) => void;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   signal?: AbortSignal;
+  /**
+   * Rate-limit-aware pacing. Headers on failed attempts are fed into the
+   * tracker; a rate-limited retry then sleeps until the blocking window resets
+   * (plus a small jitter) instead of a blind exponential guess, and the first
+   * attempt waits pre-flight when the last observed state says it would 429.
+   */
+  pacing?: RetryPacing;
 };
+
+/** Structural subset of `RateLimitTracker` used by the retry loop. */
+export type RetryPacingTracker = {
+  observe(provider: string, headers: HeaderSource): unknown;
+  recommendDelay(provider: string, req?: PacingRequest): PacingDecision;
+};
+
+export type RetryPacing = {
+  tracker: RetryPacingTracker;
+  provider: string;
+  /** Size of the request being retried (default: one request, no token estimate). */
+  request?: PacingRequest;
+  /** Wait before the first attempt when the tracker predicts a block (default true). */
+  preflight?: boolean;
+  /** Called when a pre-flight wait happens. */
+  onPreflight?: (info: { delayMs: number; blockedBy?: RateLimitBucketKey }) => void;
+};
+
+/**
+ * Pull response headers off a thrown provider error (`error.headers` or
+ * `error.response.headers`, plain object or `Headers`-like). Undefined when absent.
+ */
+export function extractErrorHeaders(error: unknown): HeaderSource | undefined {
+  const usable = (h: unknown): HeaderSource | undefined => {
+    if (!h || typeof h !== "object") return undefined;
+    if (typeof (h as { forEach?: unknown }).forEach === "function") return h as HeaderSource;
+    if (typeof (h as { [Symbol.iterator]?: unknown })[Symbol.iterator] === "function") return h as HeaderSource;
+    if (isRec(h)) return h as HeaderSource;
+    return undefined;
+  };
+  if (!isRec(error)) return undefined;
+  return usable(error.headers) ?? (isRec(error.response) ? usable(error.response.headers) : undefined);
+}
 
 function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -650,20 +700,47 @@ export async function retryWithClassification<T>(
   const maxAttempts = Math.max(1, opts.maxAttempts ?? 3);
   const maxWait = opts.maxWaitMs ?? 300_000;
   const sleep = opts.sleep ?? defaultSleep;
+  const pacing = opts.pacing;
+  if (pacing && pacing.preflight !== false) {
+    if (opts.signal?.aborted) throw opts.signal.reason;
+    const decision = pacing.tracker.recommendDelay(pacing.provider, pacing.request);
+    if (decision.delayMs > 0) {
+      const delayMs = Math.min(maxWait, decision.delayMs);
+      pacing.onPreflight?.({ delayMs, blockedBy: decision.blockedBy });
+      await sleep(delayMs, opts.signal);
+    }
+  }
   for (let attempt = 1; ; attempt += 1) {
     if (opts.signal?.aborted) throw opts.signal.reason;
     try {
       return await fn(attempt);
     } catch (error) {
       if (opts.signal?.aborted) throw opts.signal.reason;
+      if (pacing) {
+        const headers = extractErrorHeaders(error);
+        if (headers) pacing.tracker.observe(pacing.provider, headers);
+      }
       const classified = classifyApiError(error, opts.classifyContext);
       const wants = opts.shouldRetry ? opts.shouldRetry(classified, attempt) : classified.retryable;
       if (!wants || attempt >= maxAttempts) {
         throw new RetryExhaustedError(classified, attempt, error);
       }
-      const backoff = jitteredBackoff(attempt, opts);
-      const delayMs = Math.min(maxWait, Math.max(backoff, classified.retryAfterMs ?? 0));
-      opts.onRetry?.({ attempt, delayMs, classified, error });
+      const retryAfter = classified.retryAfterMs ?? 0;
+      const pace = pacing ? pacing.tracker.recommendDelay(pacing.provider, pacing.request) : undefined;
+      let delayMs: number;
+      let paced = false;
+      if (pace && pace.delayMs > 0 && classified.reason === "rate_limit") {
+        // Known reset: wait exactly that long plus a small de-synchronising jitter.
+        const random = opts.random ?? Math.random;
+        const jitter = random() * Math.min(1000, pace.delayMs * 0.1);
+        delayMs = Math.max(pace.delayMs + jitter, retryAfter);
+        paced = true;
+      } else {
+        delayMs = Math.max(jitteredBackoff(attempt, opts), retryAfter, pace?.delayMs ?? 0);
+        paced = (pace?.delayMs ?? 0) > 0 && delayMs === pace?.delayMs;
+      }
+      delayMs = Math.min(maxWait, delayMs);
+      opts.onRetry?.({ attempt, delayMs, classified, error, paced, blockedBy: paced ? pace?.blockedBy : undefined });
       await sleep(delayMs, opts.signal);
     }
   }

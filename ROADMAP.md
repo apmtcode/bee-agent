@@ -85,9 +85,16 @@ unchecked items are queued. Keep this richer than you found it each run.
       `forwardAnthropicMessagesRequest`/stream responses; `providers.rateLimits`
       RPC + CLI `usage` command rendering `formatRateLimitDisplay`; show
       `formatRateLimitCompact` in the status line.
-- [ ] **Pacing-aware retry**: have `retryWithClassification` consult
-      `recommendDelay` before each attempt so a rate-limited retry sleeps until
-      the exact window reset instead of a jittered guess.
+- [x] **Pacing-aware retry** — run 27. `RetryOptions.pacing` feeds failed
+      attempts' headers (`extractErrorHeaders`) into a `RateLimitTracker`; a
+      rate-limited retry sleeps until the blocking window resets (+≤1s jitter,
+      Retry-After still wins when longer), the first attempt waits pre-flight
+      when the tracker predicts a 429, and other retryable errors never wait
+      less than a known-exhausted window.
+- [ ] **Shared tracker per process**: one `RateLimitTracker` owned by the
+      control-plane server, passed as `pacing.tracker` from every provider call
+      site, so concurrent sessions pace against the same observed windows
+      instead of each discovering the 429 independently.
 - [ ] **Rate-limit forecasting**: keep the last N states per provider and fit
       tokens/min burn rate; warn ("TPM exhausted in ~40s at current pace") and
       let the orchestrator downshift to a cheaper/fallback model *before* a 429.

@@ -397,6 +397,7 @@ export {
 export {
   classifyApiError,
   classifyHttpResponse,
+  extractErrorHeaders,
   extractStatusCode,
   jitteredBackoff,
   parseRetryAfter,
@@ -407,6 +408,8 @@ export {
   type ClassifyContext,
   type FailoverReason,
   type RetryOptions,
+  type RetryPacing,
+  type RetryPacingTracker,
 } from "./shared/error-classifier.js";
 export {
   appendToolGuardGuidance,
