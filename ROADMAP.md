@@ -73,6 +73,24 @@ unchecked items are queued. Keep this richer than you found it each run.
       ported `error_classifier.py` + `retry_utils.py`. Next candidates in
       `hermes-agent/agent/`: `context_compressor.py`. Run 20 ported
       `tool_guardrails.py` + `iteration_budget.py`. Run 22 ported `file_safety.py`.
+      Run 25 ported `rate_limit_tracker.py`.
+- [x] **Provider rate-limit tracker** (`shared/rate-limit-tracker.ts`) — run 25.
+      Port of hermes `rate_limit_tracker.py` (x-ratelimit-* incl. `-1h`
+      buckets, `/usage` bar display, compact status line) extended with
+      Anthropic `anthropic-ratelimit-*` (RFC 3339 resets, input/output token
+      buckets), Go-duration resets (`6m0s`), and `RateLimitTracker` +
+      `recommendDelay` pre-flight pacing (reserve fraction, stale-window aware).
+      `copyAnthropicResponseHeaders` now forwards token rate-limit headers.
+- [ ] Feed `RateLimitTracker.observe("anthropic", headers)` from
+      `forwardAnthropicMessagesRequest`/stream responses; `providers.rateLimits`
+      RPC + CLI `usage` command rendering `formatRateLimitDisplay`; show
+      `formatRateLimitCompact` in the status line.
+- [ ] **Pacing-aware retry**: have `retryWithClassification` consult
+      `recommendDelay` before each attempt so a rate-limited retry sleeps until
+      the exact window reset instead of a jittered guess.
+- [ ] **Rate-limit forecasting**: keep the last N states per provider and fit
+      tokens/min burn rate; warn ("TPM exhausted in ~40s at current pace") and
+      let the orchestrator downshift to a cheaper/fallback model *before* a 429.
 - [x] **Tool-call loop guardrails + iteration budget**
       (`shared/tool-guardrails.ts`) — run 20. Exact-failure / same-tool-failure /
       idempotent-no-progress detection, hashed signatures, synthetic block

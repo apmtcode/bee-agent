@@ -448,6 +448,23 @@ export {
   type SandboxMirrorMatch,
 } from "./shared/file-safety.js";
 export {
+  bucketSecondsUntilReset,
+  bucketUsagePct,
+  bucketUsed,
+  formatRateLimitCompact,
+  formatRateLimitDisplay,
+  parseRateLimitHeaders,
+  parseResetSeconds,
+  RateLimitTracker,
+  recommendDelay as recommendRateLimitDelay,
+  type HeaderSource as RateLimitHeaderSource,
+  type PacingDecision as RateLimitPacingDecision,
+  type PacingRequest as RateLimitPacingRequest,
+  type RateLimitBucket,
+  type RateLimitBucketKey,
+  type RateLimitState,
+} from "./shared/rate-limit-tracker.js";
+export {
   LocalTrainingExporter,
   type CreateReviewedExportParams,
   type LocalTrainingExporterOptions,

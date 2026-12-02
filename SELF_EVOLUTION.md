@@ -6,6 +6,42 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-02 (run 25, local): Provider rate-limit tracker + pre-flight pacing
+
+**Audited:** `hermes-agent/agent/` for small, self-contained gaps after the
+previous ports (redact, error classifier, tool guardrails, file safety).
+bee-agent copied three `anthropic-ratelimit-requests-*` headers through the
+proxy but never parsed or displayed them, and had nothing that told callers
+when a window would reset. hermes' `rate_limit_tracker.py` covers that.
+
+**Changed (additive; new `src/shared/rate-limit-tracker.ts`, barrel-exported):**
+- `parseRateLimitHeaders(headers, { provider, now })` accepts plain records,
+  `Headers`, `Map`, and array-valued records. It parses the hermes/OpenAI
+  `x-ratelimit-*` family (minute + `-1h` buckets) and Anthropic
+  `anthropic-ratelimit-{requests,tokens,input-tokens,output-tokens}-*`.
+- `parseResetSeconds` handles plain seconds, Go durations (`6m0s`, `20ms`,
+  `1h2m3.5s`), and absolute RFC 3339/HTTP dates resolved against `now`.
+- `formatRateLimitDisplay` (hermes `/usage` layout: bars, freshness,
+  time-adjusted resets, ≥80% warnings) and `formatRateLimitCompact`.
+- **New:** `recommendDelay(state, { requests, tokens, inputTokens,
+  outputTokens, reserveFraction })` gives the wait (ms) until the reset of the
+  bucket that can't cover the request, plus the projected peak usage. A state
+  whose window has already rolled over never blocks.
+- `RateLimitTracker`: latest state per provider, injectable clock,
+  `observe`/`get`/`recommendDelay`/`display`/`compact`/`clear`.
+- `copyAnthropicResponseHeaders` now also forwards the tokens/input/output
+  token rate-limit headers.
+
+**Test results:** +11 tests (`shared/rate-limit-tracker.test.ts`). Build ✅,
+`typecheck:src` clean, full `tsc` unchanged at 69. Suite **321/321** on two
+consecutive runs.
+
+**New idea (logged to ROADMAP):** *Rate-limit forecasting*: fit the per-provider
+token burn rate from recent states, warn before a bucket runs out, and let the
+orchestrator switch to a fallback model before it hits a 429 instead of after.
+
+---
+
 ## 2026-12-01 (run 24, local) — Tamper-evident hash chain for the actuation audit log
 
 **Audited:** `src/movement/audit.ts` (run 23) against its own follow-up idea.
