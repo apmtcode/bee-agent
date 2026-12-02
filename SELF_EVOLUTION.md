@@ -6,6 +6,42 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-01 (run 24, local) — Tamper-evident hash chain for the actuation audit log
+
+**Audited:** `src/movement/audit.ts` (run 23) against its own follow-up idea.
+The audit log recorded every real-OS actuation, but anyone (including a
+compromised agent) could edit or delete lines afterwards without a trace.
+
+**Changed (additive; new `src/movement/audit-chain.ts`, barrel-exported):**
+- `FileAuditSink` now chains by default (`chain: false` opts out): each line
+  carries `prev = sha256(previous line text)`. The sink caches its head and
+  re-resolves it from disk whenever the target file changes (first write after
+  restart, UTC day rollover), so day N's first line links to day N−1's last
+  line; a fresh log starts from `AUDIT_CHAIN_GENESIS` (64 zeros).
+  `head()` returns the latest hash for external anchoring.
+- `verifyAuditChain(file, { anchor?, expectedHead? })` returns the first
+  broken link with a reason (`unparseable`, `missing-prev`, `prev-mismatch`,
+  `anchor-mismatch`, `head-mismatch`) and the count of verified lines.
+- `verifyAuditDir(dir, { firstAnchor?, expectedHead? })` verifies all day files
+  in order and catches a deleted middle day; `firstAnchor: "any"` tolerates
+  retention-pruned history.
+- `ActuationAuditRecord.prev?` added to the record type.
+
+**Test results:** +9 tests (`movement/audit-chain.test.ts`): chain links,
+restart + midnight rollover continuity, opt-out, and detection of edited,
+deleted, reordered, unparseable lines, a deleted first line (anchor), tail
+truncation (expected head), and a deleted middle day file. Build ✅,
+`typecheck:src` clean, full `tsc` unchanged at 69. Suite **310/310**, two
+consecutive green runs.
+
+**New idea (logged to ROADMAP):** *Chain-verified actuation start*: the
+actuation stack verifies the audit directory's chain before forwarding its
+first real event and refuses to actuate on tampered history. Pair it with
+*external head anchoring*, which covers tail truncation, the one edit the
+chain alone can't detect.
+
+---
+
 ## 2026-12-01 (run 23, local) — Actuation audit log + actuation-stack flake fix
 
 **Audited:** `src/movement/actuation-stack.ts`, `governor.ts`,

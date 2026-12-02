@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { auditLineHash, resolveChainPrev } from "./audit-chain.js";
 import type { MovementEvent } from "./events.js";
 import type { GovernorViolation } from "./governor.js";
 import type { InputActuator } from "./replay.js";
@@ -33,6 +34,11 @@ export type ActuationAuditRecord = {
   releaseReason?: SafeActuatorReleaseReport["reason"];
   released?: number;
   failed?: number;
+  /**
+   * sha256 of the previous JSONL line (hash chain, set by `FileAuditSink` when
+   * chaining is on). See `verifyAuditChain`.
+   */
+  prev?: string;
 };
 
 /** A movement event with rounded coordinates and (by default) redacted key/title payloads. */
@@ -56,6 +62,12 @@ export class MemoryAuditSink implements AuditSink {
 
 export type FileAuditSinkOptions = {
   now?: () => Date;
+  /**
+   * Stamp each line with `prev` = sha256(previous line) so edits, deletions,
+   * and reorderings are detectable by `verifyAuditChain` / `verifyAuditDir`.
+   * Default true.
+   */
+  chain?: boolean;
 };
 
 /**
@@ -67,11 +79,15 @@ export class FileAuditSink implements AuditSink {
   private queue: Promise<void> = Promise.resolve();
   private error: Error | undefined;
   private readonly now: () => Date;
+  private readonly chain: boolean;
+  private chainFile: string | undefined;
+  private chainHead: string | undefined;
   readonly dir: string;
 
   constructor(root: string, options: FileAuditSinkOptions = {}) {
     this.dir = path.join(root, "audit");
     this.now = options.now ?? (() => new Date());
+    this.chain = options.chain ?? true;
   }
 
   /** The file a record written now would land in. */
@@ -81,12 +97,21 @@ export class FileAuditSink implements AuditSink {
 
   write(record: ActuationAuditRecord): void {
     const file = this.currentPath();
-    const line = `${JSON.stringify(record)}\n`;
     this.queue = this.queue.then(async () => {
       if (this.error) return;
       try {
         await fs.promises.mkdir(this.dir, { recursive: true, mode: 0o700 });
-        await fs.promises.appendFile(file, line, { encoding: "utf8", mode: 0o600 });
+        if (!this.chain) {
+          await fs.promises.appendFile(file, `${JSON.stringify(record)}\n`, { encoding: "utf8", mode: 0o600 });
+          return;
+        }
+        // Re-read the tail whenever the target file changes (day rollover, first write
+        // after restart) so the chain links across files and processes.
+        const prev = this.chainFile === file && this.chainHead ? this.chainHead : await resolveChainPrev(file);
+        const line = JSON.stringify({ ...record, prev });
+        await fs.promises.appendFile(file, `${line}\n`, { encoding: "utf8", mode: 0o600 });
+        this.chainFile = file;
+        this.chainHead = auditLineHash(line);
       } catch (error) {
         this.error = error instanceof Error ? error : new Error(String(error));
       }
@@ -95,6 +120,17 @@ export class FileAuditSink implements AuditSink {
 
   async flush(): Promise<void> {
     await this.queue;
+  }
+
+  /**
+   * Hash of the last line this sink wrote (after pending writes settle).
+   * Store it outside the audit dir to make tail truncation detectable via
+   * `verifyAuditDir(dir, { expectedHead })`. Undefined when chaining is off or
+   * nothing has been written yet.
+   */
+  async head(): Promise<string | undefined> {
+    await this.queue;
+    return this.chainHead;
   }
 
   failure(): Error | undefined {

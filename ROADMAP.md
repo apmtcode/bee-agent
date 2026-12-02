@@ -198,10 +198,23 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       always lets releases through.
 - [ ] `movement.replay` RPC returns `FileAuditSink.currentPath()`; add
       `movement.audit.tail` RPC + CLI `movement audit` to review recent records.
-- [ ] **Tamper-evident audit chain**: each audit record carries
-      `prev = sha256(previous line)`; `verifyAuditChain(file)` reports the first
-      broken link, so a compromised agent can't silently delete the record of
-      what it actuated. Daily file head stores the last hash of the prior day.
+- [x] **Tamper-evident audit chain** (`movement/audit-chain.ts`) — run 24.
+      `FileAuditSink` (chain on by default) stamps `prev = sha256(previous
+      line)`, re-reading the tail on restart / day rollover so the first line of
+      each day links to the prior day's head (genesis = 64 zeros).
+      `verifyAuditChain(file, { anchor, expectedHead })` reports the first
+      broken link (`unparseable` / `missing-prev` / `prev-mismatch` /
+      `anchor-mismatch` / `head-mismatch`); `verifyAuditDir` checks cross-day
+      links (`firstAnchor: "any"` tolerates retention pruning).
+      `FileAuditSink.head()` exposes the head for external anchoring.
+- [ ] **Chain-verified actuation start**: `createActuationStack` with a
+      `FileAuditSink` runs `verifyAuditDir` before the first real event and
+      refuses actuation (fail-closed, like a failed sink) if history was
+      tampered with; `movement.audit.verify` RPC + CLI `movement audit verify`.
+- [ ] **External head anchoring**: persist `FileAuditSink.head()` after each
+      `guardedReplay` to a location outside the movement root (e.g.
+      `<configHome>/anchors/audit-head`, or embedded in consent receipts) so tail
+      truncation — the one attack the chain alone can't see — is detected.
 - [x] **Human-plausibility check on generated episodes**
       (`movement/plausibility.ts`) — run 16. Per-label robust (median+MAD)
       profile over peak speed, peak/mean speed, path efficiency, time-to-peak,

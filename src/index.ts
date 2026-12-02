@@ -581,6 +581,20 @@ export type {
   AuditedEvent,
   FileAuditSinkOptions,
 } from "./movement/audit.js";
+export {
+  AUDIT_CHAIN_GENESIS,
+  auditLineHash,
+  resolveChainPrev,
+  verifyAuditChain,
+  verifyAuditDir,
+} from "./movement/audit-chain.js";
+export type {
+  AuditChainBreakReason,
+  AuditChainVerification,
+  AuditDirVerification,
+  VerifyAuditChainOptions,
+  VerifyAuditDirOptions,
+} from "./movement/audit-chain.js";
 export type {
   ActuationProfileName,
   ActuationProfileSettings,
