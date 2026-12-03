@@ -6,6 +6,48 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-03 (run 34, local): Message sanitization + tool-call pairing repair (hermes port)
+
+**Audited:** `hermes-agent/agent/message_sanitization.py` (444 lines), the
+next hermes candidate on the roadmap. bee-agent had no defence against
+payloads that break serialization or get rejected upstream. Examples: lone
+surrogates from byte-level reasoning models or `slice()`-truncated strings,
+truncated or trailing-comma tool-call argument JSON from local models, images
+sent to text-only servers, and tool results left unanswered after an
+interrupted turn.
+
+**Changed (additive):** `src/shared/message-sanitization.ts`. All functions
+are pure (deep copies) and return change counts or reports.
+- `sanitizeSurrogates` / `sanitizeMessagesSurrogates` /
+  `sanitizeStructureSurrogates`. Unlike Python, JS strings are UTF-16, so
+  only *unpaired* halves become U+FFFD and emoji survive. Every field is
+  walked except `role` (reasoning_content, reasoning_details, tool_calls, …).
+- `repairToolCallArguments` handles empty input, Python `None`, raw control
+  chars (`escapeInvalidCharsInJsonStrings`), and string-aware trailing-comma
+  stripping. `closeTruncatedJson` closes in correct nesting order, terminates
+  open strings, gives dangling `"k":` a `null` value and drops half-written
+  keys. Hermes counts braces naively, appends `}` before `]` and miscounts
+  braces inside strings. Non-object results normalize to `"{}"`. The function
+  returns a typed `repair` kind instead of only logging.
+- `stripNonAscii` / `sanitizeMessagesNonAscii` / `sanitizeStructureNonAscii`
+  for ASCII-only locales.
+- `stripImagesFromMessages`: tool messages keep their linkage through a
+  placeholder, and image-only non-tool messages are dropped.
+- **New:** `repairToolCallPairing` inserts placeholder tool results for
+  unanswered assistant tool_calls and drops orphan or duplicate tool
+  results. `preflightSanitizeMessages` chains everything in a safe order and
+  returns a `PreflightReport`.
+- Barrel exports in `src/index.ts`.
+
+**Test results:** `tsc -p tsconfig.src.json` ✅ clean. `npm run build` ✅.
+`npm test` ✅ **432/432** (65 files), +18 new tests.
+
+**New idea (logged to ROADMAP):** Self-healing 400 replay. On an
+invalid-request 400, map the error text to a preflight escalation (images →
+`stripImages`, encoding → `asciiOnly`, tool_call_id → pairing) and retry
+once. Remember per provider which escalation worked, so later requests start
+sanitized.
+
 ## 2026-12-03 (run 33, local): Learned movement model #2 (ridge regression over canonical paths)
 
 **Audited:** the local-movement subsystem (`src/movement/model.ts`) against the

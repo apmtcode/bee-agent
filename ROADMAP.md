@@ -79,8 +79,27 @@ unchecked items are queued. Keep this richer than you found it each run.
       `tool_guardrails.py` + `iteration_budget.py`. Run 22 ported `file_safety.py`.
       Run 25 ported `rate_limit_tracker.py`. Run 28 ported `think_scrubber.py`. Run 29 ported `prompt_caching.py`.
       Run 32 ported `subdirectory_hints.py` + `tools/threat_patterns.py`.
+      Run 34 ported `message_sanitization.py`.
       Next small candidates: `title_generator.py`
-      (196), `message_sanitization.py` (444).
+      (196), `tool_result_classification.py`, `markdown_tables.py`.
+- [x] **Message sanitization** (`shared/message-sanitization.ts`) — run 34.
+      Port of hermes `message_sanitization.py`: lone-surrogate scrub (keeps
+      emoji pairs), tool-argument JSON repair with nesting-aware truncation
+      closing, non-ASCII fallback, image stripping. Plus
+      `repairToolCallPairing` (placeholder results for unanswered calls, drops
+      orphan/duplicate tool results) and `preflightSanitizeMessages`.
+- [ ] Wire `preflightSanitizeMessages` into the orchestrator's OpenAI-format
+      request path (always on for surrogates/args/pairing). Persist the
+      `PreflightReport` in the run store when `changed`.
+- [ ] **Self-healing 400 replay**: when `classifyProviderError` returns an
+      invalid-request 400, choose an escalation from the error text
+      ("image"/"content type" → `stripImages`, encoding errors → `asciiOnly`,
+      "tool_call_id"/"tool_use" → pairing) and retry exactly once with that
+      preflight. Record which escalation fixed it so the next request starts
+      with the right one (per-provider capability memory).
+- [ ] Anthropic-native variant of `repairToolCallPairing`: `tool_use` blocks
+      in assistant content must be answered by `tool_result` blocks in the
+      very next user message. Same placeholder/orphan rules.
 - [x] **Subdirectory hint discovery + threat scanner** — run 32.
       `shared/subdirectory-hints.ts` (`SubdirectoryHintTracker`) and
       `shared/threat-patterns.ts` (`scanForThreats`, `scanContextContent`).
