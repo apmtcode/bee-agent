@@ -169,6 +169,25 @@ unchecked items are queued. Keep this richer than you found it each run.
 - [ ] **Denial-driven trust decay**: count hard file-safety denials as strikes in
       `ToolCallGuardrailController`; N strikes per turn halts the turn and emits
       `security.probe_detected` (codes only) on the kernel event bus.
+- [x] **Bash command validation + intent classification**
+      (`shared/bash-validation.ts`) — run 30. Port of claw-code
+      `bash_validation.rs` (read-only / destructive / mode / sed / path
+      validators, `CommandIntent`). Analyses every chained segment and hidden
+      bodies (`$(…)`, backticks, `sh -c`, eval, `find -exec`, xargs), unwraps
+      sudo/env/nice/timeout, and detects redirections with quotes in mind. The
+      CLI execution policy now appends `describeBashRisks` reasons, so a command
+      like `echo $(rm -rf /)` asks for approval.
+- [ ] **Read-only plan mode**: in `permissionMode=plan`, allow commands whose
+      `validateBashCommand(cmd, {mode:"read_only"})` verdict is `allow`
+      (`git log`, `ls`, `rg`) instead of denying all execution. This matches
+      claude-code plan mode, where the agent can investigate before proposing.
+      Map `acceptEdits` → `workspace_write` with `workspace=cwd`, so
+      `outside_workspace_write` / `system_path_write` warnings go to approval.
+- [ ] **Intent-aware approval memory**: fingerprint approvals by
+      (intent, command name, normalised target dir) instead of the exact
+      command string. Approving `rm -rf ./dist` once then also covers
+      `rm -rf ./dist/` but never `rm -rf /`. `rm_recursive_broad` and other
+      critical findings are never remembered.
 - [ ] Audit `claude-code` reference for slash-command / hook coverage gaps.
 
 ## Local-movement learning subsystem

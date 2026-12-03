@@ -699,3 +699,23 @@ export type {
   ReplayOptions as MovementReplayOptions,
   ReplayResult as MovementReplayResult,
 } from "./movement/replay.js";
+export {
+  analyzeBashCommand,
+  checkDestructive,
+  classifyCommand,
+  describeBashRisks,
+  tokenizeShellWords,
+  validateBashCommand,
+  validatePaths,
+  validateReadOnly,
+  validateWorkspaceScope,
+  type BashCommandAnalysis,
+  type BashRedirection,
+  type BashSegment,
+  type BashSegmentContext,
+  type BashValidationMode,
+  type BashValidationReport,
+  type BashValidationResult,
+  type CommandIntent,
+  type DestructiveFinding,
+} from "./shared/bash-validation.js";

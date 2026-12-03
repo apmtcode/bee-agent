@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import process from "node:process";
 import { promisify } from "node:util";
+import { describeBashRisks } from "../shared/bash-validation.js";
 import type { OperatorCliExecutionConfig, OperatorCliHookEvent, OperatorCliPermissionMode } from "./config.js";
 
 const execFileAsync = promisify(execFile);
@@ -324,6 +325,12 @@ function detectDangerousCommandReasons(command: string): string[] {
     if (check.regex.test(command)) {
       reasons.push(check.reason);
     }
+  }
+  // Structural analysis catches what the regexes miss: commands hidden in
+  // $(…), backticks, `sh -c`, eval, find -exec, xargs, and catastrophic
+  // targets (rm -rf /, mkfs, raw-device writes, fork bombs).
+  for (const reason of describeBashRisks(command)) {
+    if (!reasons.includes(reason)) reasons.push(reason);
   }
   return reasons;
 }

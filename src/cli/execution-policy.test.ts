@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { resolveOperatorCliExecutionConfig } from "./config.js";
-import { runOperatorHooks, runOperatorPreToolUseHooks } from "./execution-policy.js";
+import { evaluateOperatorExecutionAction, runOperatorHooks, runOperatorPreToolUseHooks } from "./execution-policy.js";
 
 function buildEnvDumpCommand(): string {
   const script = [
@@ -164,5 +164,26 @@ describe("runOperatorPreToolUseHooks", () => {
     expect(result.outcome).toBe("request-approval");
     expect(result.reason).toBe("needs review");
     expect(result.additionalContext).toBe("explain why");
+  });
+});
+
+describe("evaluateOperatorExecutionAction structural risk analysis", () => {
+  const config = resolveOperatorCliExecutionConfig({ permissionMode: "default" });
+  const action = (command: string) => ({ kind: "background.start" as const, cwd: "/w", command, source: "cli" as const });
+
+  it("requests approval for destructive commands hidden from the legacy regexes", () => {
+    const hidden = evaluateOperatorExecutionAction({ action: action("echo $(rm -rf /)"), config });
+    expect(hidden.outcome).toBe("request-approval");
+    expect(hidden.dangerousReasons).toContain("hidden destructive command 'rm' in substitution");
+
+    const shc = evaluateOperatorExecutionAction({ action: action("bash -c 'mkfs.ext4 /dev/sdb1'"), config });
+    expect(shc.outcome).toBe("request-approval");
+    expect(shc.reason).toContain("Filesystem creation");
+  });
+
+  it("still allows plain read-only commands", () => {
+    const ok = evaluateOperatorExecutionAction({ action: action("ls -la | grep src 2>&1"), config });
+    expect(ok.outcome).toBe("allow");
+    expect(ok.dangerousReasons).toEqual([]);
   });
 });

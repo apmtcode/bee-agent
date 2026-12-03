@@ -6,6 +6,57 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-02 (run 30, local): Bash command validation (claw-code port), segment-aware
+
+**Audited:** `claw-code/rust/crates/runtime/src/bash_validation.rs`. It holds
+the upstream BashTool validators (readOnly, destructiveCommandWarning, mode,
+sed, path, commandSemantics). bee-agent's only shell check was a
+14-regex list in `cli/execution-policy.ts`. That list misses
+`echo $(rm -rf /)`, `bash -c 'mkfs …'`, `ls | xargs rm` and
+`find -exec rm`, and has no notion of intent or read-only mode.
+
+**Changed (additive; new `src/shared/bash-validation.ts`, barrel-exported):**
+- `analyzeBashCommand` scans the command with quote awareness. It splits
+  segments on `; && || | |& &` and newlines, then recursively analyses
+  `$(…)`, backticks, `<(…)`, `>(…)`, `sh|bash|zsh -c`, `eval`,
+  `find -exec` and `xargs`, tagging each segment with its `context`. It
+  unwraps sudo/doas (marking `elevated`), env, nice, nohup, timeout and
+  stdbuf, and reduces absolute paths to their basename.
+- `classifyCommand` returns the most severe `CommandIntent` across all
+  segments.
+- `validateBashCommand(cmd, {mode, workspace, home})` runs the same pipeline
+  as claw: mode (read_only / workspace_write / full_access), then
+  destructive, then paths. It returns the first verdict plus every finding.
+  `describeBashRisks` gives human-readable reasons.
+- Fixes over the reference:
+  - Redirection detection is quote-aware. claw blocks `ls 2>&1` in
+    read-only mode and flags `echo "a > b"`.
+  - `git -C path status` no longer reads `path` as the subcommand.
+  - `branch -D`, `tag -d` and `stash drop` count as writes; `reset --hard`,
+    `clean -f` and `push --force`/`+ref` count as destructive.
+  - Package queries (`npm ls`, `pip list`, `go version`) count as read-only.
+  - `curl -o`, `wget` (except to stdout) and `find -delete` are classified.
+  - `..` is resolved against the workspace, and only paths that escape it
+    are flagged.
+  - Critical findings (`rm -rf /`, mkfs, raw-device writes, fork bomb) rank
+    above ordinary warnings.
+- **Wired in:** `detectDangerousCommandReasons` in `cli/execution-policy.ts`
+  now appends `describeBashRisks` output. Hidden or catastrophic commands
+  move from `allow` to `request-approval`. The existing reason strings are
+  unchanged.
+
+**Test results:** +20 tests (18 in `shared/bash-validation.test.ts`, 2 in
+`cli/execution-policy.test.ts`). Suite **387/387**, build ✅,
+`typecheck:src` clean, full `tsc` unchanged at 69.
+
+**New idea (ROADMAP):** **Intent-aware approval memory.** Fingerprint approvals
+by (intent, command, normalised target dir) instead of the exact string. One
+approval of `rm -rf ./dist` would then cover equivalent spellings, but
+critical findings are never remembered. Also planned: **read-only plan mode**,
+which lets plan mode run commands that pass `read_only` validation.
+
+---
+
 ## 2026-12-02 (run 29, local): Anthropic prompt caching (hermes port), budget-aware
 
 **Audited:** `hermes-agent/agent/prompt_caching.py`. It applies the
