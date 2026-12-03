@@ -6,6 +6,50 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-03 (run 36, local): movement model promotion gate
+
+**Audited:** the movement learning stack after run 33. Two model kinds existed
+(template, regression) and `benchmarkMovementModels` could rank them on a
+split supplied by the caller. Nothing chose between them on the user's own
+data. Nothing persisted the choice either: `FileMovementDatasetStore.saveModel`
+and `loadModel` only handled template models.
+
+**Changed (additive):**
+- `src/movement/promotion.ts`
+  - `assignMovementFolds`: label-stratified, deterministic folds (each label
+    sorted by id, then dealt round-robin).
+  - `crossValidateMovementModels`: k-fold CV. Folds are capped by the largest
+    label's demo count. Results are the pooled mean error per candidate plus
+    per-fold errors and their standard deviation. Returns `folds: 0` when no
+    label has enough demos to hold one out.
+  - `selectMovementModel`: chooses the best score. The incumbent kind is kept
+    unless the challenger lowers error by at least `minRelativeImprovement`
+    (default 5%). With no scores it falls back to the incumbent, or to the
+    first candidate if there is no incumbent.
+  - `trainAndPromoteMovementModel(store, { name })`: training needs
+    `allowTrainingExport` (consent gate). It runs CV, picks a winner, fits the
+    winner on all episodes, and saves the model. It also writes
+    `<name>.promotion.json` with fold scores, the decision reason, the
+    challenger margin, the previous winner, and a `regressed` flag (CV error
+    more than 10% worse than the previous record).
+- `src/movement/store.ts`: `deserializeMovementModel` (picks the loader from
+  the artifact `kind`), `loadAnyModel`, and save/load for promotion records.
+  `saveModel` now accepts any serializable model. `loadModel` is unchanged.
+- Barrel exports in `src/index.ts`.
+
+**Test results:** `tsc -p tsconfig.src.json` ✅ clean. `npm run build` ✅.
+`npm test` ✅ **452/452** (67 files), 12 of them new. On the direction-dependent
+drag style, 5-fold CV ranks regression first with less than half the
+template's error.
+
+**New idea (logged to ROADMAP):** per-label promotion. Right now one kind wins
+for every label. A `kind: "mixture"` artifact would map each label to its own
+best sub-model from the same CV pass. Sparse labels would keep the template,
+rich labels would get regression, and a future MLP would be used only on the
+labels where it wins.
+
+---
+
 ## 2026-12-03 (run 35, local): Anthropic-native tool_use/tool_result pairing repair
 
 **Audited:** the run-34 hermes `message_sanitization.py` port. It only covered

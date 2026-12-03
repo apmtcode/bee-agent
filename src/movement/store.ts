@@ -9,8 +9,28 @@ import {
   validateMovementEpisode,
   type MovementEpisode,
 } from "./events.js";
-import { TemplateMovementModel, type SerializedTemplateModel } from "./model.js";
+import { TemplateMovementModel, type MovementModel, type SerializedTemplateModel } from "./model.js";
+import { RegressionMovementModel, type SerializedRegressionModel } from "./regression-model.js";
 import { parsePlausibilityProfile, type PlausibilityProfile } from "./plausibility.js";
+
+/** A movement model that can be persisted as a JSON artifact with a `kind` discriminator. */
+export type SerializableMovementModel = MovementModel & { toJSON(): { kind: string } };
+
+/** Structural minimum of a promotion record; `promotion.ts` defines the full shape. */
+export type MovementPromotionRecordShape = { winner: { kind: string } };
+
+/** Rebuild a model from its artifact, dispatching on `kind`. Throws on unknown kinds. */
+export function deserializeMovementModel(data: unknown): SerializableMovementModel {
+  const kind = typeof data === "object" && data !== null ? (data as { kind?: unknown }).kind : undefined;
+  switch (kind) {
+    case "template":
+      return TemplateMovementModel.fromJSON(data as SerializedTemplateModel);
+    case "regression":
+      return RegressionMovementModel.fromJSON(data as SerializedRegressionModel);
+    default:
+      throw new Error(`unknown movement model kind: ${String(kind)}`);
+  }
+}
 
 /** Minimal consent lookup; `FileCaptureConsentStore` satisfies it. */
 export type MovementConsentSource = {
@@ -298,15 +318,42 @@ export class FileMovementDatasetStore {
     });
   }
 
-  async saveModel(name: string, model: TemplateMovementModel): Promise<string> {
+  async saveModel(name: string, model: SerializableMovementModel): Promise<string> {
     const file = this.modelPath(name);
     await writeJsonAtomic(file, model.toJSON());
     return file;
   }
 
+  /** Template-only loader (kept for existing callers); throws if the artifact is another kind. */
   async loadModel(name: string): Promise<TemplateMovementModel | undefined> {
     const data = await readJsonFile<SerializedTemplateModel | undefined>(this.modelPath(name), undefined);
     return data ? TemplateMovementModel.fromJSON(data) : undefined;
+  }
+
+  /** Loads any registered model kind; the artifact's `kind` field picks the loader. */
+  async loadAnyModel(name: string): Promise<MovementModel | undefined> {
+    const data = await readJsonFile<unknown>(this.modelPath(name), undefined);
+    return data === undefined ? undefined : deserializeMovementModel(data);
+  }
+
+  /** `<root>/models/<name>.promotion.json`: fold scores and decision of the last promotion. */
+  promotionRecordPath(name: string): string {
+    return this.modelPath(name).replace(/\.json$/, ".promotion.json");
+  }
+
+  async savePromotionRecord(name: string, record: MovementPromotionRecordShape): Promise<string> {
+    const file = this.promotionRecordPath(name);
+    await writeJsonAtomic(file, record);
+    return file;
+  }
+
+  async loadPromotionRecord<T extends MovementPromotionRecordShape>(name: string): Promise<T | undefined> {
+    const data = await readJsonFile<T | undefined>(this.promotionRecordPath(name), undefined);
+    if (data === undefined) return undefined;
+    if (typeof data !== "object" || data === null || typeof (data as MovementPromotionRecordShape).winner?.kind !== "string") {
+      throw new Error(`corrupt promotion record: ${name}`);
+    }
+    return data;
   }
 
   /** `<root>/models/<name>.plausibility.json`, stored beside the model artifact of the same name. */

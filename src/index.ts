@@ -596,18 +596,40 @@ export type {
 export {
   FileMovementDatasetStore,
   MovementConsentError,
+  deserializeMovementModel,
   movementLabelFileStem,
   revokeConsentAndPurgeMovement,
 } from "./movement/store.js";
+export {
+  DEFAULT_MOVEMENT_CANDIDATES,
+  MOVEMENT_PROMOTION_RECORD_VERSION,
+  assignMovementFolds,
+  crossValidateMovementModels,
+  selectMovementModel,
+  trainAndPromoteMovementModel,
+} from "./movement/promotion.js";
+export type {
+  CrossValidationOptions,
+  CrossValidationResult,
+  MovementCandidate,
+  MovementCandidateScore,
+  MovementPromotionRecord,
+  PromotionDecision,
+  SelectMovementModelOptions,
+  TrainAndPromoteOptions,
+  TrainAndPromoteResult,
+} from "./movement/promotion.js";
 export type {
   AppendEpisodesResult,
   FileMovementDatasetStoreOptions,
   MovementConsentSource,
   MovementDatasetSummary,
   MovementProvenanceSummary,
+  MovementPromotionRecordShape,
   MovementPurgeResult,
   PurgeInactiveOptions,
   RevocableConsentStore,
+  SerializableMovementModel,
 } from "./movement/store.js";
 export { segmentEpisode } from "./movement/segment.js";
 export type {

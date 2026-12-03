@@ -293,11 +293,24 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       artifact. On a direction-dependent-bow + Fitts-duration user it scores
       0.67 px held-out error vs the template's 30.2 px. `benchmarkMovementModels`
       ranks candidates on a shared split.
-- [ ] **Model promotion gate**: `movement.train` trains template + regression,
-      runs `benchmarkMovementModels` on a k-fold split of the label's own
-      demonstrations, and persists only the winner (artifact `kind` decides the
-      loader in `FileMovementDatasetStore`). Record the fold scores beside the
-      model so a regression in a later retrain is visible.
+- [x] **Model promotion gate** — run 36 (`movement/promotion.ts`).
+      `crossValidateMovementModels` scores candidates with label-stratified
+      k-fold CV (deterministic round-robin by id; folds capped by the largest
+      label). `selectMovementModel` keeps the incumbent kind unless a
+      challenger cuts error by ≥ `minRelativeImprovement` (5%), so the model
+      does not flip between kinds on noise. `trainAndPromoteMovementModel`
+      (requires `allowTrainingExport`) fits the winner on all data, persists it,
+      and writes `<name>.promotion.json` with fold scores, the previous winner,
+      and a `regressed` flag. `FileMovementDatasetStore.loadAnyModel` +
+      `deserializeMovementModel` pick the loader from the artifact `kind`.
+- [ ] `movement.train` RPC / CLI calls `trainAndPromoteMovementModel` and
+      surfaces `record.regressed` + `reason` to the operator.
+- [ ] **Per-label promotion (mixture artifact)**: the gate currently picks one
+      kind for every label. Score candidates per label from the same CV pass
+      and persist a `kind: "mixture"` artifact that maps label → serialized
+      sub-model. A label with 2 demos keeps the template, a label with 40
+      direction-varied demos gets the regression model, and a future MLP is
+      used only on the labels where it actually wins.
 - [ ] Nonlinear model #3: a small MLP/GRU on the same features/targets (pure TS
       SGD or MLX export via `src/training`). Promote it only if it beats the
       regression model through the promotion gate.
