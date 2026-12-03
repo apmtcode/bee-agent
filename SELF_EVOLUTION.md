@@ -48,6 +48,8 @@ invalid-request 400, map the error text to a preflight escalation (images →
 once. Remember per provider which escalation worked, so later requests start
 sanitized.
 
+---
+
 ## 2026-12-03 (run 33, local): Learned movement model #2 (ridge regression over canonical paths)
 
 **Audited:** the local-movement subsystem (`src/movement/model.ts`) against the
