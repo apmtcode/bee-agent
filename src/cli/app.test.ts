@@ -509,7 +509,7 @@ describe("OperatorCliApp", () => {
     await expect(app.dispatchSlashCommand({ kind: "plan-exit" }, session.id)).resolves.toBe("Plan mode is not enabled. permissionMode=default");
 
     await expect(app.dispatchSlashCommand({ kind: "plan" }, session.id)).resolves.toContain("Enabled plan mode");
-    const blocked = await app.dispatchSlashCommand({ kind: "background-start", title: "wipe", command: "printf ok" }, session.id);
+    const blocked = await app.dispatchSlashCommand({ kind: "background-start", title: "wipe", command: "touch wiped.txt" }, session.id);
     expect(blocked).toContain("Execution is disabled while permissionMode=plan.");
 
     const exited = await app.dispatchSlashCommand({ kind: "plan-exit", mode: "bypassPermissions" }, session.id);

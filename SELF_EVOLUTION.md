@@ -6,6 +6,38 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-02 (run 31, local): Read-only plan mode + workspace-scope approvals
+
+**Audited:** `claude-code` plan-mode semantics against
+`src/cli/execution-policy.ts`. In bee-agent, plan mode denied *all* execution,
+so the agent couldn't run even `git log` or `ls` to investigate before
+proposing a plan. claude-code allows read-only investigation in plan mode.
+claw-code's `workspace_write` validator had been ported in run 30 but was not
+wired in.
+
+**Changed (additive):**
+- `assessPlanModeReadOnly(command)` runs `validateBashCommand` with
+  `mode: "read_only"`. It then fails closed on: no segments, unnamed segments,
+  any non-`read_only` intent (unknown, network), elevated (sudo), or
+  destructive findings.
+- In plan mode the policy allows commands that pass this check. Otherwise it
+  denies with the specific reason appended, e.g.
+  `(Command 'touch' (write) is not allowed in read-only mode)`.
+- `describeWorkspaceScopeRisks(command, cwd)`: `default`/`acceptEdits` now
+  send writes to system paths or outside the cwd to approval
+  (`cp x /etc/hosts`, `cp x ../../other/`). `bypassPermissions` is unchanged.
+- The app test used `printf ok` (which is read-only) as its plan-mode "blocked"
+  example, so it now uses `touch`.
+
+**Test results:** `npm run build` ✅. `npm test` ✅ **392/392** (61 files),
++5 new tests. There are no new `tsc` errors in the touched files.
+
+**New idea (logged to ROADMAP):** Plan-mode exploration ledger. Record each
+command allowed in plan mode and show a "what I looked at" summary on
+`/plan-exit` to support the plan approval decision.
+
+---
+
 ## 2026-12-02 (run 30, local): Bash command validation (claw-code port), segment-aware
 
 **Audited:** `claw-code/rust/crates/runtime/src/bash_validation.rs`. It holds

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { resolveOperatorCliExecutionConfig } from "./config.js";
-import { evaluateOperatorExecutionAction, runOperatorHooks, runOperatorPreToolUseHooks } from "./execution-policy.js";
+import { assessPlanModeReadOnly, describeWorkspaceScopeRisks, evaluateOperatorExecutionAction, runOperatorHooks, runOperatorPreToolUseHooks } from "./execution-policy.js";
 
 function buildEnvDumpCommand(): string {
   const script = [
@@ -185,5 +185,70 @@ describe("evaluateOperatorExecutionAction structural risk analysis", () => {
     const ok = evaluateOperatorExecutionAction({ action: action("ls -la | grep src 2>&1"), config });
     expect(ok.outcome).toBe("allow");
     expect(ok.dangerousReasons).toEqual([]);
+  });
+});
+
+describe("evaluateOperatorExecutionAction plan mode (read-only investigation)", () => {
+  const config = resolveOperatorCliExecutionConfig({ permissionMode: "plan" });
+  const action = (command: string) => ({ kind: "background.start" as const, cwd: "/w", command, source: "cli" as const });
+  const outcome = (command: string) => evaluateOperatorExecutionAction({ action: action(command), config });
+
+  it("allows read-only investigation commands", () => {
+    for (const cmd of ["git log --oneline -5", "ls -la", "cat README.md | grep bee", "git status && git diff", "ls 2>&1"]) {
+      const d = outcome(cmd);
+      expect(d.outcome, cmd).toBe("allow");
+      expect(d.reason).toBe("Allowed in plan mode: command is read-only.");
+    }
+  });
+
+  it("denies writes, redirections, hidden mutations, network and unknown commands with a reason", () => {
+    const cases: Array<[string, string]> = [
+      ["touch a.txt", "touch"],
+      ["echo hi > out.txt", "redirection"],
+      ["echo $(rm -rf build)", "rm"],
+      ["bash -c 'touch x'", "touch"],
+      ["find . -name '*.log' -exec rm {} \;", "rm"],
+      ["ls | xargs rm", "rm"],
+      ["curl https://example.com", "network"],
+      ["some-unknown-tool --go", "not read-only"],
+      ["sudo ls /root", "elevated"],
+      ["   ", "empty"],
+    ];
+    for (const [cmd, why] of cases) {
+      const d = outcome(cmd);
+      expect(d.outcome, cmd).toBe("deny");
+      expect(d.reason, cmd).toContain("Execution is disabled while permissionMode=plan.");
+      expect(d.reason, cmd).toContain(why);
+    }
+  });
+
+  it("assessPlanModeReadOnly is exported for UI previews", () => {
+    expect(assessPlanModeReadOnly("rg TODO src").allowed).toBe(true);
+    expect(assessPlanModeReadOnly("git push").allowed).toBe(false);
+  });
+});
+
+describe("evaluateOperatorExecutionAction workspace scope", () => {
+  const action = (command: string) => ({ kind: "background.start" as const, cwd: "/w/project", command, source: "cli" as const });
+
+  it("routes writes outside the cwd or into system paths to approval in acceptEdits/default", () => {
+    for (const permissionMode of ["acceptEdits", "default"] as const) {
+      const config = resolveOperatorCliExecutionConfig({ permissionMode });
+      const out = evaluateOperatorExecutionAction({ action: action("cp build.txt ../../other/"), config });
+      expect(out.outcome, permissionMode).toBe("request-approval");
+      expect(out.reason).toContain("outside the workspace");
+
+      const sys = evaluateOperatorExecutionAction({ action: action("cp hosts /etc/hosts"), config });
+      expect(sys.outcome, permissionMode).toBe("request-approval");
+      expect(sys.reason).toContain("system path");
+    }
+  });
+
+  it("keeps in-workspace writes allowed and bypassPermissions untouched", () => {
+    const accept = resolveOperatorCliExecutionConfig({ permissionMode: "acceptEdits" });
+    expect(evaluateOperatorExecutionAction({ action: action("cp a.txt dist/b.txt"), config: accept }).outcome).toBe("allow");
+    expect(describeWorkspaceScopeRisks("mkdir -p ./out", "/w/project")).toEqual([]);
+    const bypass = resolveOperatorCliExecutionConfig({ permissionMode: "bypassPermissions" });
+    expect(evaluateOperatorExecutionAction({ action: action("cp hosts /etc/hosts"), config: bypass }).outcome).toBe("allow");
   });
 });

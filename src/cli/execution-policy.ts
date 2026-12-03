@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import process from "node:process";
 import { promisify } from "node:util";
-import { describeBashRisks } from "../shared/bash-validation.js";
+import { describeBashRisks, validateBashCommand } from "../shared/bash-validation.js";
 import type { OperatorCliExecutionConfig, OperatorCliHookEvent, OperatorCliPermissionMode } from "./config.js";
 
 const execFileAsync = promisify(execFile);
@@ -98,12 +98,22 @@ export function evaluateOperatorExecutionAction(params: {
   }
 
   if (params.config.permissionMode === "plan") {
+    const readOnly = assessPlanModeReadOnly(params.action.command);
+    if (readOnly.allowed) {
+      return {
+        outcome: "allow",
+        permissionMode: params.config.permissionMode,
+        fingerprint,
+        dangerousReasons,
+        reason: "Allowed in plan mode: command is read-only.",
+      };
+    }
     return {
       outcome: "deny",
       permissionMode: params.config.permissionMode,
       fingerprint,
       dangerousReasons,
-      reason: "Execution is disabled while permissionMode=plan.",
+      reason: `Execution is disabled while permissionMode=plan.${readOnly.why ? ` (${readOnly.why})` : ""}`,
     };
   }
 
@@ -115,6 +125,13 @@ export function evaluateOperatorExecutionAction(params: {
       dangerousReasons,
       reason: "Allowed by bypassPermissions.",
     };
+  }
+
+  // default / acceptEdits behave like claw-code `workspace_write`: mutating
+  // commands that reach system paths or escape the working directory go to
+  // approval even when no legacy regex fires.
+  for (const reason of describeWorkspaceScopeRisks(params.action.command, params.action.cwd)) {
+    if (!dangerousReasons.includes(reason)) dangerousReasons.push(reason);
   }
 
   if (dangerousReasons.length > 0) {
@@ -331,6 +348,45 @@ function detectDangerousCommandReasons(command: string): string[] {
   // targets (rm -rf /, mkfs, raw-device writes, fork bombs).
   for (const reason of describeBashRisks(command)) {
     if (!reasons.includes(reason)) reasons.push(reason);
+  }
+  return reasons;
+}
+
+/**
+ * Plan mode lets the agent investigate before proposing (claude-code parity):
+ * a command runs only when every segment — including ones hidden in `$(…)`,
+ * `sh -c`, eval, `find -exec` and xargs — is classified read-only, there are
+ * no write redirections and no destructive findings. Unknown commands and
+ * network access stay denied (fail closed).
+ */
+export function assessPlanModeReadOnly(command: string): { allowed: boolean; why?: string } {
+  if (!command.trim()) return { allowed: false, why: "empty command" };
+  const report = validateBashCommand(command, { mode: "read_only" });
+  if (report.result.verdict === "block") return { allowed: false, why: report.result.reason };
+  const { analysis } = report;
+  if (analysis.segments.length === 0) return { allowed: false, why: "no recognisable command" };
+  if (analysis.destructive.length > 0) {
+    return { allowed: false, why: `destructive: ${analysis.destructive[0]!.message}` };
+  }
+  for (const seg of analysis.segments) {
+    if (!seg.name) return { allowed: false, why: `unrecognised segment '${seg.text.trim()}'` };
+    if (seg.intent !== "read_only") {
+      return { allowed: false, why: `'${seg.name}' is ${seg.intent.replace("_", " ")}, not read-only` };
+    }
+    if (seg.elevated) return { allowed: false, why: `'${seg.name}' runs elevated` };
+  }
+  return { allowed: true };
+}
+
+/** `workspace_write` scope findings (system-path / outside-cwd writes) as policy reasons. */
+export function describeWorkspaceScopeRisks(command: string, cwd: string): string[] {
+  if (!cwd.startsWith("/")) return [];
+  const report = validateBashCommand(command, { mode: "workspace_write", workspace: cwd, ...(process.env.HOME ? { home: process.env.HOME } : {}) });
+  const reasons: string[] = [];
+  for (const f of report.findings) {
+    if (f.verdict === "warn" && (f.code === "system_path_write" || f.code === "outside_workspace_write")) {
+      reasons.push(`workspace scope: ${f.message}`);
+    }
   }
   return reasons;
 }

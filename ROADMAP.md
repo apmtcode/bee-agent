@@ -177,12 +177,17 @@ unchecked items are queued. Keep this richer than you found it each run.
       sudo/env/nice/timeout, and detects redirections with quotes in mind. The
       CLI execution policy now appends `describeBashRisks` reasons, so a command
       like `echo $(rm -rf /)` asks for approval.
-- [ ] **Read-only plan mode**: in `permissionMode=plan`, allow commands whose
-      `validateBashCommand(cmd, {mode:"read_only"})` verdict is `allow`
-      (`git log`, `ls`, `rg`) instead of denying all execution. This matches
-      claude-code plan mode, where the agent can investigate before proposing.
-      Map `acceptEdits` → `workspace_write` with `workspace=cwd`, so
-      `outside_workspace_write` / `system_path_write` warnings go to approval.
+- [x] **Read-only plan mode** — run 31. `permissionMode=plan` now allows a
+      command when `assessPlanModeReadOnly` finds that every segment, including
+      hidden ones, is read-only, with no redirections, no destructive findings
+      and no sudo. Denials give the specific reason. `default`/`acceptEdits`
+      now route `system_path_write` / `outside_workspace_write`
+      (workspace=cwd) to approval via `describeWorkspaceScopeRisks`.
+- [ ] **Plan-mode exploration ledger**: record every command allowed in plan
+      mode (command, intent, cwd) on the session. On `/plan-exit`, show a
+      one-screen "what I looked at" summary so the user can review what the
+      agent investigated before approving its plan. This feeds the plan
+      approval prompt.
 - [ ] **Intent-aware approval memory**: fingerprint approvals by
       (intent, command name, normalised target dir) instead of the exact
       command string. Approving `rm -rf ./dist` once then also covers
