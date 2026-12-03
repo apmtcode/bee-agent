@@ -6,6 +6,50 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-03 (run 33, local): Learned movement model #2 (ridge regression over canonical paths)
+
+**Audited:** the local-movement subsystem (`src/movement/model.ts`) against the
+roadmap item "learned model #2 must beat `TemplateMovementModel` on the eval
+harness". The template model replays one medoid demonstration for every
+request. It cannot represent movement style that depends on where the
+movement goes: bow direction that flips with heading, or duration that
+follows Fitts' law rather than the hard-coded sqrt scaling. Generalizing to
+related movements (objective 2d) needs a model conditioned on the request.
+
+**Changed (additive):**
+- `src/movement/regression-model.ts`: `RegressionMovementModel` implements
+  `MovementModel`. For each label it fits closed-form ridge regression
+  (bias not penalised) from displacement features
+  `[1, ln(|d|/refChord), cos θ, sin θ, cos 2θ, sin 2θ]` to the 32-point
+  canonical (u, v) path plus ln(duration).
+  - With one demo it reduces to that demo. In-place labels use a bias-only
+    fit in pixel offsets.
+  - Discrete events come from the medoid skeleton.
+  - Endpoints are pinned to the request exactly.
+  - It falls back to bias-only on a singular system.
+  - JSON artifact with shape validation on load.
+  - Also exports `fitRidge`, `solveLinearSystem` (partial pivoting) and
+    `benchmarkMovementModels` (trains candidates on a shared split and ranks
+    them by held-out normalized error).
+- `model.ts`: exported the canonical-frame helpers so the two models share
+  them. No behaviour change.
+- Barrel exports in `src/index.ts`.
+
+**Test results:** `tsc -p tsconfig.src.json` ✅ clean. `npm run build` ✅.
+`npm test` ✅ **414/414** (64 files), +6 new tests. The benchmark test uses a
+synthetic user whose curvature is 0.25·cos θ and whose duration follows Fitts'
+law, with held-out headings never seen in training. Regression scores
+**0.67 px** mean error (0.0022 normalized). Template scores **30.2 px**
+(0.093 normalized), about 42× worse. The test asserts at least a 3× margin.
+
+**New idea (logged to ROADMAP):** Per-sample uncertainty. Keep each head's
+ridge residual covariance and sample variations as mean + Σ^½·z. This
+replaces the hand-tuned perturbation ranges in `plausible-sampling` with the
+user's own learned variability, and a model-promotion gate in
+`movement.train` should persist only the k-fold benchmark winner.
+
+---
+
 ## 2026-12-02 (run 32, local): Subdirectory hint discovery + threat-pattern scanner (hermes ports)
 
 **Audited:** `hermes-agent/agent/subdirectory_hints.py` and

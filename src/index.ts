@@ -582,6 +582,18 @@ export type {
   SerializedTemplateModel,
 } from "./movement/model.js";
 export {
+  RegressionMovementModel,
+  benchmarkMovementModels,
+  fitRidge as fitMovementRidge,
+  solveLinearSystem as solveMovementLinearSystem,
+} from "./movement/regression-model.js";
+export type {
+  MovementBenchmarkEntry,
+  RegressionMovementModelOptions,
+  RegressionTrainingReport,
+  SerializedRegressionModel,
+} from "./movement/regression-model.js";
+export {
   FileMovementDatasetStore,
   MovementConsentError,
   movementLabelFileStem,

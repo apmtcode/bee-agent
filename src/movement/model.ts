@@ -38,7 +38,7 @@ export type MovementTrainingReport = {
  * the start→end segment (start = (0,0), end = (1,0)), time as progress 0..1.
  * For in-place movements (start ≈ end) coordinates are pixel offsets from start.
  */
-type CanonicalEvent = { p: number; event: MovementEvent; u?: number; v?: number };
+export type CanonicalEvent = { p: number; event: MovementEvent; u?: number; v?: number };
 
 type MovementTemplate = {
   label: string;
@@ -58,10 +58,10 @@ export type SerializedTemplateModel = {
   templates: MovementTemplate[];
 };
 
-const IN_PLACE_THRESHOLD_PX = 4;
-const RESAMPLE_POINTS = 32;
+export const IN_PLACE_THRESHOLD_PX = 4;
+export const RESAMPLE_POINTS = 32;
 
-function toCanonical(point: Point, start: Point, end: Point, inPlace: boolean): { u: number; v: number } {
+export function toCanonical(point: Point, start: Point, end: Point, inPlace: boolean): { u: number; v: number } {
   const ox = point.x - start.x;
   const oy = point.y - start.y;
   if (inPlace) return { u: ox, v: oy };
@@ -71,7 +71,7 @@ function toCanonical(point: Point, start: Point, end: Point, inPlace: boolean): 
   return { u: (ox * dx + oy * dy) / len2, v: (-ox * dy + oy * dx) / len2 };
 }
 
-function fromCanonical(u: number, v: number, start: Point, end: Point, inPlace: boolean): Point {
+export function fromCanonical(u: number, v: number, start: Point, end: Point, inPlace: boolean): Point {
   if (inPlace) return { x: start.x + u, y: start.y + v };
   const dx = end.x - start.x;
   const dy = end.y - start.y;
@@ -79,7 +79,7 @@ function fromCanonical(u: number, v: number, start: Point, end: Point, inPlace: 
 }
 
 /** Resample the pointer path of a canonical episode to `n` points by progress. */
-function resamplePath(events: CanonicalEvent[], n = RESAMPLE_POINTS): Array<{ u: number; v: number }> {
+export function resamplePath(events: CanonicalEvent[], n = RESAMPLE_POINTS): Array<{ u: number; v: number }> {
   const path = events.filter((e) => e.u !== undefined) as Array<Required<Pick<CanonicalEvent, "p" | "u" | "v">>>;
   if (path.length === 0) return [];
   const out: Array<{ u: number; v: number }> = [];
@@ -96,7 +96,7 @@ function resamplePath(events: CanonicalEvent[], n = RESAMPLE_POINTS): Array<{ u:
   return out;
 }
 
-function pathDistance(a: Array<{ u: number; v: number }>, b: Array<{ u: number; v: number }>): number {
+export function pathDistance(a: Array<{ u: number; v: number }>, b: Array<{ u: number; v: number }>): number {
   const n = Math.min(a.length, b.length);
   if (n === 0) return 0;
   let total = 0;

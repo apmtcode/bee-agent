@@ -256,9 +256,25 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
 - [ ] **Segment boundary confidence**: score each segment (e.g. velocity
       profile vs minimum-jerk fit, pause sharpness) and let training skip
       low-confidence fragments; expose `minConfidence` in `SegmentEpisodeOptions`.
-- [ ] Learned model #2: small MLP/GRU over resampled canonical paths conditioned
-      on (Δx, Δy, label embedding), trained in-process (pure TS) or exported to
-      MLX via `src/training`; must beat `TemplateMovementModel` on the eval harness.
+- [x] Learned model #2 — run 33: `RegressionMovementModel`
+      (`movement/regression-model.ts`). Per-label closed-form ridge regression
+      from φ(d) = [1, ln(|d|/refChord), cos θ, sin θ, cos 2θ, sin 2θ] to the
+      32-point canonical path + ln(duration). Pure TS, deterministic, JSON
+      artifact. On a direction-dependent-bow + Fitts-duration user it scores
+      0.67 px held-out error vs the template's 30.2 px. `benchmarkMovementModels`
+      ranks candidates on a shared split.
+- [ ] **Model promotion gate**: `movement.train` trains template + regression,
+      runs `benchmarkMovementModels` on a k-fold split of the label's own
+      demonstrations, and persists only the winner (artifact `kind` decides the
+      loader in `FileMovementDatasetStore`). Record the fold scores beside the
+      model so a regression in a later retrain is visible.
+- [ ] Nonlinear model #3: a small MLP/GRU on the same features/targets (pure TS
+      SGD or MLX export via `src/training`). Promote it only if it beats the
+      regression model through the promotion gate.
+- [ ] **Per-sample uncertainty**: keep the ridge residual covariance per head
+      and sample plausible variations as mean + Σ^½·z. That gives humanlike
+      variety without the hand-tuned perturbation ranges in `plausible-sampling`,
+      and lets `generatePlausible` draw from the learned distribution.
 - [ ] Context-conditioned generalization: condition generation on target
       `window.focus` bounds so "click Save" retargets when the window moves.
 
