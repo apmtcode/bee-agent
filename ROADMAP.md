@@ -78,8 +78,23 @@ unchecked items are queued. Keep this richer than you found it each run.
       `hermes-agent/agent/`: `context_compressor.py`. Run 20 ported
       `tool_guardrails.py` + `iteration_budget.py`. Run 22 ported `file_safety.py`.
       Run 25 ported `rate_limit_tracker.py`. Run 28 ported `think_scrubber.py`. Run 29 ported `prompt_caching.py`.
-      Next small candidates: `subdirectory_hints.py` (270), `title_generator.py`
+      Run 32 ported `subdirectory_hints.py` + `tools/threat_patterns.py`.
+      Next small candidates: `title_generator.py`
       (196), `message_sanitization.py` (444).
+- [x] **Subdirectory hint discovery + threat scanner** — run 32.
+      `shared/subdirectory-hints.ts` (`SubdirectoryHintTracker`) and
+      `shared/threat-patterns.ts` (`scanForThreats`, `scanContextContent`).
+- [ ] Wire `SubdirectoryHintTracker.checkToolCall` into the orchestrator/CLI
+      tool-result path (one tracker per session, `reset()` on compaction), and
+      run `scanContextContent` on startup instruction files that come from
+      inside the workspace (`discoverInstructionFiles` in `cli/prompt.ts`).
+- [ ] Scan tool results (web fetch, MCP) with `scanForThreats(…, "context")`.
+      Warn, don't block: wrap flagged results in an "untrusted content" fence
+      and record the findings in the run store.
+- [ ] **Hint provenance pinning**: store the sha256 of each hint file when it
+      is first loaded. If a later tool call shows the file changed mid-session,
+      re-scan it and tell the model "context file changed: <path>" rather than
+      keep stale or poisoned instructions.
 - [x] **Anthropic prompt caching** (`shared/prompt-caching.ts`) — run 29.
       Port of hermes `prompt_caching.py` (system_and_3) for native Anthropic
       payloads and role lists. Counts the caller's existing breakpoints so the

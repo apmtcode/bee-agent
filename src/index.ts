@@ -719,3 +719,23 @@ export {
   type CommandIntent,
   type DestructiveFinding,
 } from "./shared/bash-validation.js";
+export {
+  firstThreatMessage,
+  INVISIBLE_CHARS,
+  scanContextContent,
+  scanForThreats,
+  threatPatternIds,
+  type ThreatScope,
+} from "./shared/threat-patterns.js";
+export {
+  DEFAULT_COMMAND_TOOLS as DEFAULT_HINT_COMMAND_TOOLS,
+  DEFAULT_HINT_FILENAMES,
+  DEFAULT_PATH_ARG_KEYS as DEFAULT_HINT_PATH_ARG_KEYS,
+  nodeHintFileSystem,
+  pathTokensFromCommand,
+  SubdirectoryHintTracker,
+  type BlockedHint,
+  type DiscoveredHint,
+  type HintFileSystem,
+  type SubdirectoryHintTrackerOptions,
+} from "./shared/subdirectory-hints.js";

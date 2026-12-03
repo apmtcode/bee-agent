@@ -6,6 +6,50 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-02 (run 32, local): Subdirectory hint discovery + threat-pattern scanner (hermes ports)
+
+**Audited:** `hermes-agent/agent/subdirectory_hints.py` and
+`tools/threat_patterns.py`, compared with `src/cli/prompt.ts`. bee-agent
+loaded CLAUDE.md files only from the cwd and its ancestors at startup. It
+missed AGENTS.md/CLAUDE.md/.cursorrules in subdirectories the agent later
+works in, and it had no prompt-injection scanning for context files at all.
+
+**Changed (additive):**
+- `src/shared/threat-patterns.ts` ports the threat-pattern library. Patterns
+  come in nested scopes (`all` ⊂ `context` ⊂ `strict`) and allow filler words
+  between key tokens. The library covers classic injection, role hijack, C2
+  promptware, secret exfiltration, persistence and hardcoded secrets, and it
+  detects invisible bidi/zero-width characters. Exports `scanForThreats`,
+  `firstThreatMessage` and `scanContextContent` (returns a `[BLOCKED: …]`
+  placeholder when a pattern matches).
+- `src/shared/subdirectory-hints.ts` ports `SubdirectoryHintTracker`. The
+  first time a tool call touches a directory, it loads that directory's hint
+  file (first match wins) and returns text to append to the tool result. It
+  never touches the system prompt, so the prompt cache survives. Additions
+  over hermes:
+  - Shell paths come from the segment-aware `analyzeBashCommand`, so chained
+    commands, `$(…)`, script paths and redirection targets are all covered.
+  - Globs are cut back to their literal directory prefix.
+  - Hints are emitted outermost-first.
+  - It is confined to the workspace with realpath canonicalisation.
+  - Hint content goes through the threat scan, with an audit list in
+    `blocked()`.
+  - `discovered()`, `reset()` (call after compaction) and an injectable
+    filesystem.
+
+**Test results:** `tsc -p tsconfig.src.json` ✅ clean. `npm run build` ✅.
+`npm test` ✅ **408/408** (63 files), +16 new tests.
+
+**New idea (logged to ROADMAP):** Hint provenance pinning. Record the sha256
+of each hint file when it is first loaded. If a later tool call shows the file
+changed mid-session (for example, the agent or a dependency script rewrote
+AGENTS.md), re-scan it and tell the model "context file changed" instead of
+silently using stale or poisoned instructions. This closes the
+self-modifying-instructions loop that the `agent_config_mod` strict pattern
+only catches in prose.
+
+---
+
 ## 2026-12-02 (run 31, local): Read-only plan mode + workspace-scope approvals
 
 **Audited:** `claude-code` plan-mode semantics against
