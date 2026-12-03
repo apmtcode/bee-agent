@@ -6,6 +6,47 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-03 (run 37, local): Anthropic proxy uses adjacency-aware tool pairing repair
+
+**Audited:** the `/v1/messages` proxy path (`control-plane/anthropic-client.ts`
+→ `server.ts`) against the Anthropic pairing rule ported from hermes-agent in
+run 35. `normalizeAnthropicMessages` used global id sets: a `tool_result`
+survived if its `tool_use` appeared *anywhere* earlier, and a `tool_use`
+survived if a result appeared *anywhere*. Two transcripts the API rejects
+with a 400 got through unchanged:
+1. a result that arrives several turns late (after an interrupt), with
+   unrelated user/assistant turns in between;
+2. same-role merging that leaves a text block ahead of the `tool_result`
+   blocks in a user turn.
+`repairAnthropicToolPairing` was implemented and tested in run 35 but nothing
+called it.
+
+**Changed (additive):**
+- `anthropic-client.ts`: after the existing filters and merge, run
+  `repairAnthropicToolPairing`. It inserts an `is_error` placeholder for the
+  unanswered call, drops the late result, and moves results to the front of
+  their turn. Same-role turns are then re-merged, because dropping an emptied
+  user turn can leave two assistant turns adjacent. This is safe: such a turn
+  never answered a call. New optional `onPairingRepair` hook. Well-formed
+  transcripts are returned exactly as before, and the hook is not called.
+- `server.ts`: `getAnthropicProxyStats()` reports counts of requests, repairs,
+  inserted placeholders, dropped orphans, and reorders.
+- Exports: `AnthropicPayloadNormalizeOptions`, `AnthropicProxyStats`.
+
+**Test results:** `tsc -p tsconfig.src.json` ✅ clean. `npm run build` ✅.
+`npm test` ✅ **456/456** (67 files), 4 of them new. The new tests cover the
+late-result case, the merge-reorder case, the no-op case, and a server-level
+proxy test that checks the forwarded body and the counters. Existing
+normalizer tests are unchanged and still pass.
+
+**New idea (logged to ROADMAP):** a lossless orphan-call policy. The proxy
+still *deletes* assistant `tool_use` blocks whose result never appears, which
+erases what the model actually did. Answering them with an `is_error`
+placeholder keeps that history. Ship it behind an option, compare outcomes,
+then make it the default.
+
+---
+
 ## 2026-12-03 (run 36, local): movement model promotion gate
 
 **Audited:** the movement learning stack after run 33. Two model kinds existed

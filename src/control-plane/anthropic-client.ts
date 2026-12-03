@@ -1,3 +1,5 @@
+import { repairAnthropicToolPairing, type AnthropicPairingRepair } from "../shared/anthropic-pairing.js";
+
 const DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com";
 const ANTHROPIC_VERSION = "2023-06-01";
 
@@ -90,9 +92,22 @@ export function buildAnthropicMessagesRequest(params: {
   };
 }
 
-export function normalizeAnthropicMessagesPayload(payload: Record<string, unknown>): Record<string, unknown> {
+export type AnthropicPayloadNormalizeOptions = {
+  /**
+   * Called when the adjacency-aware pairing pass had to change the transcript
+   * (placeholder results inserted, late/duplicate results dropped, results
+   * moved ahead of other content). Useful for telemetry: a non-zero rate means
+   * an upstream producer (interrupts, compaction) is splitting tool pairs.
+   */
+  onPairingRepair?: (repair: AnthropicPairingRepair) => void;
+};
+
+export function normalizeAnthropicMessagesPayload(
+  payload: Record<string, unknown>,
+  options: AnthropicPayloadNormalizeOptions = {},
+): Record<string, unknown> {
   const normalizedMessages = Array.isArray(payload.messages)
-    ? normalizeAnthropicMessages(payload.messages)
+    ? normalizeAnthropicMessages(payload.messages, options)
     : payload.messages;
   return stripTrailingAssistantPrefillForThinking({
     ...payload,
@@ -233,7 +248,10 @@ function hasToolUseBlock(content: AnthropicMessageBlock[]): boolean {
   return content.some((block) => block.type === "tool_use");
 }
 
-function normalizeAnthropicMessages(messages: unknown[]): AnthropicMessage[] {
+function normalizeAnthropicMessages(
+  messages: unknown[],
+  options: AnthropicPayloadNormalizeOptions = {},
+): AnthropicMessage[] {
   const normalized = messages.flatMap((message) => normalizeAnthropicMessage(message));
 
   const precedingToolUseIds = new Set<string>();
@@ -272,8 +290,26 @@ function normalizeAnthropicMessages(messages: unknown[]): AnthropicMessage[] {
     );
   }
 
+  const merged = mergeSameRoleMessages(normalized);
+
+  // The id-set filters above are global: a tool_result anywhere after its
+  // tool_use survives even when it is not in the *very next* user message, and
+  // merging can leave text ahead of tool_result blocks. Both are 400s. The
+  // adjacency-aware pass answers such calls with an is_error placeholder, drops
+  // the late result, and moves results to the front of their message.
+  const repair = repairAnthropicToolPairing(merged);
+  if (!repair.changed) {
+    return merged;
+  }
+  options.onPairingRepair?.(repair);
+  // Dropping an emptied user turn can leave two assistant turns adjacent;
+  // such a user turn never answers tool calls, so re-merging is safe.
+  return mergeSameRoleMessages(repair.value as AnthropicMessage[]);
+}
+
+function mergeSameRoleMessages(messages: AnthropicMessage[]): AnthropicMessage[] {
   const merged: AnthropicMessage[] = [];
-  for (const message of normalized.filter((item) => item.content.length > 0)) {
+  for (const message of messages.filter((item) => item.content.length > 0)) {
     const previous = merged.at(-1);
     if (previous && previous.role === message.role) {
       previous.content = [...previous.content, ...message.content];
@@ -284,7 +320,6 @@ function normalizeAnthropicMessages(messages: unknown[]): AnthropicMessage[] {
       content: [...message.content],
     });
   }
-
   return merged;
 }
 

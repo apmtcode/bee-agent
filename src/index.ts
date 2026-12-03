@@ -121,6 +121,7 @@ export {
   type AnthropicHttpRequest,
   type AnthropicMessageForwardResponse,
   type AnthropicMessageStreamForwardResponse,
+  type AnthropicPayloadNormalizeOptions,
   type EnvReader,
 } from "./control-plane/anthropic-client.js";
 export {
@@ -145,6 +146,7 @@ export {
 } from "./control-plane/cron-store.js";
 export {
   OperatorControlPlaneServer,
+  type AnthropicProxyStats,
   type ControlPlaneFailure,
   type ControlPlaneHttpRequest,
   type ControlPlaneHttpResponse,

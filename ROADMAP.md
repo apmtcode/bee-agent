@@ -102,10 +102,22 @@ unchecked items are queued. Keep this richer than you found it each run.
       `is_error` results prepended or in a synthesized user turn, drops
       orphan/duplicate/late results and emptied user turns, moves results
       ahead of other blocks) + `findAnthropicPairingViolations` validator.
-- [ ] Wire `repairAnthropicToolPairing` into `anthropic-client.ts` request
-      building (after `applyAnthropicCacheControl` ordering is decided: repair
-      first, cache-mark second, so breakpoints never land on dropped blocks).
-- [ ] **Pairing-violation telemetry as a bug detector**: run
+- [x] Wire `repairAnthropicToolPairing` into `anthropic-client.ts` — run 37.
+      `normalizeAnthropicMessagesPayload` now runs the adjacency-aware pass
+      after its global id-set filters (which let late, non-adjacent results
+      through and could leave text ahead of results after merging), re-merges
+      same-role turns, and reports via `onPairingRepair`. The `/v1/messages`
+      proxy counts repairs in `getAnthropicProxyStats()`. Rule for when cache
+      marking is added to this path: repair first, cache-mark second.
+- [ ] Expose `getAnthropicProxyStats()` as an RPC (`proxy.stats`) and in the
+      CLI `/usage` view so the pairing-repair rate is visible without code.
+- [ ] **Lossless orphan-call policy**: the proxy's global filter still
+      *deletes* an assistant `tool_use` whose result never appears anywhere
+      (losing what the model did). Switch to answering it with an `is_error`
+      placeholder (repair already does this) behind an option, compare 400 rate
+      and model confusion, then make it the default.
+- [~] **Pairing-violation telemetry as a bug detector** (run 37: proxy-level
+      repair counters exist; per-cause attribution still open): run
       `findAnthropicPairingViolations` on every transcript *before* repair and
       count violations by cause (interrupt, compaction, truncation). A non-zero
       rate after compaction means the compactor is splitting tool_use/result

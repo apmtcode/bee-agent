@@ -2297,6 +2297,45 @@ describe("OperatorControlPlaneServer", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
+  it("repairs split tool pairs before forwarding /v1/messages and counts it in proxy stats", async () => {
+    const runtime = new StandaloneOperatorRuntime({ rootDir: await makeTempDir() });
+    const sent: unknown[] = [];
+    const fetchImpl = vi.fn<typeof fetch>(async (_input, init) => {
+      sent.push(JSON.parse(String(init?.body)));
+      return new Response(JSON.stringify({ id: "msg_1" }), { status: 200, headers: { "content-type": "application/json" } });
+    });
+    const server = new OperatorControlPlaneServer({
+      runtime,
+      fetchImpl,
+      env: (name) => ({ ANTHROPIC_API_KEY: "k" })[name],
+    });
+    expect(server.getAnthropicProxyStats()).toEqual({
+      requests: 0, pairingRepairs: 0, insertedResults: 0, droppedOrphans: 0, reordered: 0,
+    });
+
+    const post = (messages: unknown[]) => server.handleHttp({
+      method: "POST",
+      path: "/v1/messages",
+      headers: {},
+      body: JSON.stringify({ model: "claude-opus-4-7", max_tokens: 16, messages }),
+    });
+    await post([
+      { role: "user", content: "go" },
+      { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "bash", input: {} }] },
+      { role: "user", content: "stop" },
+      { role: "assistant", content: "stopped" },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "late" }, { type: "text", text: "again" }] },
+    ]);
+    await post([{ role: "user", content: "clean" }]);
+
+    const first = sent[0] as { messages: Array<{ role: string; content: Array<Record<string, unknown>> }> };
+    expect(first.messages[2]?.content[0]).toMatchObject({ type: "tool_result", tool_use_id: "t1", is_error: true });
+    expect(first.messages.at(-1)?.content).toEqual([{ type: "text", text: "again" }]);
+    expect(server.getAnthropicProxyStats()).toEqual({
+      requests: 2, pairingRepairs: 1, insertedResults: 1, droppedOrphans: 1, reordered: 0,
+    });
+  });
+
   it("falls back to ANTHROPIC_AUTH_TOKEN for x-api-key and forwards streaming /v1/messages requests", async () => {
     const runtime = new StandaloneOperatorRuntime({ rootDir: await makeTempDir() });
     const fetchImpl = vi.fn<typeof fetch>(async (_input, init) => {

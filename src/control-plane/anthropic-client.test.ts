@@ -6,6 +6,7 @@ import {
   normalizeAnthropicMessagesPayload,
   resolveAnthropicAuthConfig,
 } from "./anthropic-client.js";
+import { findAnthropicPairingViolations } from "../shared/anthropic-pairing.js";
 
 describe("anthropic-client", () => {
   it("prefers ANTHROPIC_API_KEY and keeps ANTHROPIC_AUTH_TOKEN as bearer auth", () => {
@@ -252,5 +253,73 @@ describe("anthropic-client", () => {
 
   it("throws when Anthropic credentials are missing", () => {
     expect(() => resolveAnthropicAuthConfig(() => undefined)).toThrow("Missing Anthropic API key.");
+  });
+
+  describe("adjacency-aware tool pairing", () => {
+    it("answers a call whose result arrived too late and drops the late result", () => {
+      const repairs: unknown[] = [];
+      const out = normalizeAnthropicMessagesPayload({
+        messages: [
+          { role: "user", content: "start" },
+          { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "bash", input: {} }] },
+          { role: "user", content: "interrupted" },
+          { role: "assistant", content: "ok, what next?" },
+          { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "late" }] },
+          { role: "assistant", content: "done" },
+        ],
+      }, { onPairingRepair: (repair) => repairs.push(repair) });
+
+      expect(out.messages).toEqual([
+        { role: "user", content: [{ type: "text", text: "start" }] },
+        { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "bash", input: {} }] },
+        {
+          role: "user",
+          content: [
+            expect.objectContaining({ type: "tool_result", tool_use_id: "t1", is_error: true }),
+            { type: "text", text: "interrupted" },
+          ],
+        },
+        // The emptied late-result turn is dropped; the two assistant turns merge.
+        { role: "assistant", content: [{ type: "text", text: "ok, what next?" }, { type: "text", text: "done" }] },
+      ]);
+      expect(repairs).toHaveLength(1);
+      expect(repairs[0]).toMatchObject({ insertedResults: ["t1"], droppedOrphans: ["t1"], droppedEmptyMessages: 1 });
+      expect(findAnthropicPairingViolations(out.messages as never)).toEqual([]);
+    });
+
+    it("moves tool_result blocks ahead of text produced by same-role merging", () => {
+      const repairs: unknown[] = [];
+      const out = normalizeAnthropicMessagesPayload({
+        messages: [
+          { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "bash", input: {} }] },
+          { role: "user", content: "note first" },
+          { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] },
+        ],
+      }, { onPairingRepair: (repair) => repairs.push(repair) });
+
+      expect(out.messages).toEqual([
+        { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "bash", input: {} }] },
+        {
+          role: "user",
+          content: [
+            { type: "tool_result", tool_use_id: "t1", content: "ok" },
+            { type: "text", text: "note first" },
+          ],
+        },
+      ]);
+      expect(repairs[0]).toMatchObject({ reordered: 1, insertedResults: [] });
+    });
+
+    it("does not invoke the repair hook for well-formed transcripts", () => {
+      let calls = 0;
+      normalizeAnthropicMessagesPayload({
+        messages: [
+          { role: "user", content: "hi" },
+          { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "bash", input: {} }] },
+          { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }, { type: "text", text: "thanks" }] },
+        ],
+      }, { onPairingRepair: () => { calls += 1; } });
+      expect(calls).toBe(0);
+    });
   });
 });

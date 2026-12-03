@@ -447,6 +447,15 @@ export type SpawnSubagentResult = {
 const AUTOMATIC_PLATFORM_DEGRADE_AFTER = 2;
 const AUTOMATIC_PLATFORM_PAUSE_AFTER = 3;
 
+export type AnthropicProxyStats = {
+  requests: number;
+  /** Requests whose transcript needed adjacency-aware tool pairing repair. */
+  pairingRepairs: number;
+  insertedResults: number;
+  droppedOrphans: number;
+  reordered: number;
+};
+
 export class OperatorControlPlaneServer {
   private readonly cron: OperatorCronService;
   private readonly pairing: FilePairingStore;
@@ -456,6 +465,22 @@ export class OperatorControlPlaneServer {
   private readonly env: EnvReader;
   private readonly gatewaySessions = new Map<string, GatewaySessionHealth>();
   private readonly quarantinedRemotes = new Map<string, SessionRemoteQuarantine>();
+  private readonly anthropicProxyStats: AnthropicProxyStats = {
+    requests: 0,
+    pairingRepairs: 0,
+    insertedResults: 0,
+    droppedOrphans: 0,
+    reordered: 0,
+  };
+
+  /**
+   * Counters for the /v1/messages proxy. A rising `pairingRepairs` means some
+   * client (interrupts, compaction) is sending transcripts with split
+   * tool_use/tool_result pairs that would otherwise be rejected with a 400.
+   */
+  getAnthropicProxyStats(): AnthropicProxyStats {
+    return { ...this.anthropicProxyStats };
+  }
 
   get runtime(): StandaloneOperatorRuntime {
     return this.options.runtime;
@@ -624,7 +649,16 @@ export class OperatorControlPlaneServer {
         body: JSON.stringify({ error: { type: "invalid_request", message: "Request body is required." } }),
       };
     }
-    const parsed = normalizeAnthropicMessagesPayload(JSON.parse(request.body) as Record<string, unknown>);
+    const stats = this.anthropicProxyStats;
+    stats.requests += 1;
+    const parsed = normalizeAnthropicMessagesPayload(JSON.parse(request.body) as Record<string, unknown>, {
+      onPairingRepair: (repair) => {
+        stats.pairingRepairs += 1;
+        stats.insertedResults += repair.insertedResults.length;
+        stats.droppedOrphans += repair.droppedOrphans.length;
+        stats.reordered += repair.reordered;
+      },
+    });
     if (parsed.stream === true) {
       const forwarded = await forwardAnthropicMessagesStreamRequest({
         body: JSON.stringify(parsed),
