@@ -97,9 +97,20 @@ unchecked items are queued. Keep this richer than you found it each run.
       "tool_call_id"/"tool_use" → pairing) and retry exactly once with that
       preflight. Record which escalation fixed it so the next request starts
       with the right one (per-provider capability memory).
-- [ ] Anthropic-native variant of `repairToolCallPairing`: `tool_use` blocks
-      in assistant content must be answered by `tool_result` blocks in the
-      very next user message. Same placeholder/orphan rules.
+- [x] Anthropic-native variant of `repairToolCallPairing` — run 35.
+      `shared/anthropic-pairing.ts`: `repairAnthropicToolPairing` (placeholder
+      `is_error` results prepended or in a synthesized user turn, drops
+      orphan/duplicate/late results and emptied user turns, moves results
+      ahead of other blocks) + `findAnthropicPairingViolations` validator.
+- [ ] Wire `repairAnthropicToolPairing` into `anthropic-client.ts` request
+      building (after `applyAnthropicCacheControl` ordering is decided: repair
+      first, cache-mark second, so breakpoints never land on dropped blocks).
+- [ ] **Pairing-violation telemetry as a bug detector**: run
+      `findAnthropicPairingViolations` on every transcript *before* repair and
+      count violations by cause (interrupt, compaction, truncation). A non-zero
+      rate after compaction means the compactor is splitting tool_use/result
+      pairs — make the compactor cut only at pair boundaries instead of
+      relying on repair to patch it after the fact.
 - [x] **Subdirectory hint discovery + threat scanner** — run 32.
       `shared/subdirectory-hints.ts` (`SubdirectoryHintTracker`) and
       `shared/threat-patterns.ts` (`scanForThreats`, `scanContextContent`).

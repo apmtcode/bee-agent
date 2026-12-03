@@ -6,6 +6,39 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-03 (run 35, local): Anthropic-native tool_use/tool_result pairing repair
+
+**Audited:** the run-34 hermes `message_sanitization.py` port. It only covered
+the OpenAI format (`role: "tool"` messages), but bee-agent's main provider
+client is `anthropic-client.ts`. In the Anthropic format, results are
+`tool_result` blocks that must be in the very next user message and must come
+before any other blocks there. A broken pair returns a 400 for the whole
+request.
+
+**Changed (additive):** `src/shared/anthropic-pairing.ts`
+- `repairAnthropicToolPairing`: adds placeholder `tool_result` blocks
+  (`is_error: true`) for unanswered `tool_use` ids. They go at the front of
+  the next user turn. If no user turn follows (another assistant turn, or the
+  end of the transcript), a new user turn is created for them. A plain-string
+  user reply becomes result blocks followed by a text block. The repair drops
+  orphan, duplicate and late results, drops user turns that end up empty, and
+  moves result blocks ahead of text blocks. It does not change its input and
+  returns a report with counts for each kind of fix.
+- `findAnthropicPairingViolations`: a check-only validator that returns one
+  readable violation string per problem.
+- Barrel exports in `src/index.ts`.
+
+**Test results:** `tsc -p tsconfig.src.json` ✅ clean. `npm run build` ✅.
+`npm test` ✅ **440/440** (66 files), 8 of them new.
+
+**New idea (logged to ROADMAP):** use pairing violations to detect bugs
+instead of only repairing them. Run the validator on each transcript before
+repair, then count violations by cause. Violations after compaction mean the
+compactor splits pairs, and it should be fixed to cut only at pair
+boundaries.
+
+---
+
 ## 2026-12-03 (run 34, local): Message sanitization + tool-call pairing repair (hermes port)
 
 **Audited:** `hermes-agent/agent/message_sanitization.py` (444 lines), the

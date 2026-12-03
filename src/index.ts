@@ -777,3 +777,10 @@ export {
   type SanitizeResult,
   type ToolCallRepairReport,
 } from "./shared/message-sanitization.js";
+export {
+  findAnthropicPairingViolations,
+  repairAnthropicToolPairing,
+  type AnthropicBlock as PairingAnthropicBlock,
+  type AnthropicMessage as PairingAnthropicMessage,
+  type AnthropicPairingRepair,
+} from "./shared/anthropic-pairing.js";
