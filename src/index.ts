@@ -824,3 +824,18 @@ export {
   type AnthropicMessage as PairingAnthropicMessage,
   type AnthropicPairingRepair,
 } from "./shared/anthropic-pairing.js";
+export {
+  displayWidth,
+  isTableDivider,
+  looksLikeTableRow,
+  parseDividerAlignments,
+  realignMarkdownTables,
+  realignTableStream,
+  renderTable,
+  splitTableRow,
+  StreamingTableRealigner,
+  wrapToWidth,
+  type ColumnAlignment,
+  type RenderTableOptions,
+  type StreamingTableRealignerOptions,
+} from "./shared/markdown-tables.js";

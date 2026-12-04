@@ -6,6 +6,44 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-03 (run 40, local): display-width-aware markdown table realigner
+
+**Audited:** `hermes-agent/agent/markdown_tables.py` (309 lines), one of the
+three small hermes candidates the ROADMAP had queued. Models pad tables
+assuming one cell per character. CJK glyphs and most emoji take two
+terminal cells, so every body row drifts right. bee-agent had no
+display-width helper at all.
+
+**Changed (additive):** `src/shared/markdown-tables.ts`, with barrel exports.
+- `displayWidth`: no dependency. It works per grapheme (Intl.Segmenter), so
+  VS16 emoji (`⚠️`), ZWJ families and flags count as 2 cells. Hermes clamps
+  these to 0 and accepts the drift.
+- `realignMarkdownTables`: a port of the hermes realigner, plus:
+  - fenced code blocks are left alone (hermes rewrites tables inside them)
+  - escaped `\|` pipes stay inside their cell
+  - the divider's `:---:` alignment markers are kept, and cells are padded
+    to match (left, center, right)
+  - a vertical `Header: value` fallback for narrow terminals
+- `StreamingTableRealigner`: a new incremental version. Prose streams
+  straight through; a pipe-y line is held for at most one line; table rows
+  are held until the table ends; a `maxBufferedRows` early flush stops a
+  huge table from stalling output; `flush()` handles a trailing table.
+  `realignTableStream` is a helper for the whole pipeline.
+
+**Test results:** `typecheck:src` ✅ (the new file is also clean under the
+full `tsc`). Build ✅. `npm test` ✅ **489/489** (70 files), 20 of them new.
+One test checks that the streaming realigner matches the one-shot realigner
+byte-for-byte for chunk sizes 1, 2, 3, 7, 13 and whole-doc.
+
+**New idea (logged to ROADMAP):** a **terminal render pipeline**. Compose
+`StreamingThinkScrubber` → `StreamingTableRealigner` → a width-aware wrapper
+as stream transforms with one `push`/`flush` interface (`composeStreamTransforms`).
+The CLI would then render model deltas through a single tested chain instead
+of each scrubber being a standalone library nobody calls. Both transforms are
+already shipped but unwired.
+
+---
+
 ## 2026-12-03 (run 39, local): segment-aware movement recording sessions
 
 **Audited:** the movement pipeline from capture to training. Segmentation

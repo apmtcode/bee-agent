@@ -79,9 +79,20 @@ unchecked items are queued. Keep this richer than you found it each run.
       `tool_guardrails.py` + `iteration_budget.py`. Run 22 ported `file_safety.py`.
       Run 25 ported `rate_limit_tracker.py`. Run 28 ported `think_scrubber.py`. Run 29 ported `prompt_caching.py`.
       Run 32 ported `subdirectory_hints.py` + `tools/threat_patterns.py`.
-      Run 34 ported `message_sanitization.py`.
+      Run 34 ported `message_sanitization.py`. Run 40 ported `markdown_tables.py`.
       Next small candidates: `title_generator.py`
-      (196), `tool_result_classification.py`, `markdown_tables.py`.
+      (196), `tool_result_classification.py`.
+- [x] **Markdown table realigner** (`shared/markdown-tables.ts`) — run 40.
+      Port of hermes `markdown_tables.py`, plus a grapheme-aware
+      `displayWidth` (no wcwidth dependency), fence awareness, escaped pipes,
+      alignment-marker padding, and a new `StreamingTableRealigner`.
+- [ ] **Terminal render pipeline**: `composeStreamTransforms(...)` chains
+      `{push(delta): string; flush(): string}` transforms. Wire
+      `StreamingThinkScrubber` → `StreamingTableRealigner({availableWidth:
+      stdout.columns})` into the CLI's assistant-output path, and resize on
+      SIGWINCH. Test: a chunk-invariance property over the whole chain.
+- [ ] Use `displayWidth` in `cli/status-line.ts` truncation so CJK and emoji
+      session titles don't overflow the status line.
 - [x] **Message sanitization** (`shared/message-sanitization.ts`) — run 34.
       Port of hermes `message_sanitization.py`: lone-surrogate scrub (keeps
       emoji pairs), tool-argument JSON repair with nesting-aware truncation
