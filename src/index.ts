@@ -853,6 +853,26 @@ export {
   type UrlFetcher,
 } from "./shared/context-references.js";
 export {
+  autoTitleSession,
+  buildTitleMessages,
+  buildTitlePrompt,
+  cleanGeneratedTitle,
+  generateSessionTitle,
+  heuristicTitle,
+  shouldAutoTitle,
+  truncateTitle,
+  TITLE_MAX_LENGTH,
+  TITLE_SNIPPET_CHARS,
+  type AutoTitleOutcome,
+  type AutoTitleParams,
+  type GeneratedTitle,
+  type GenerateTitleOptions,
+  type SessionTitleStore,
+  type TitleCompletion,
+  type TitleCompletionRequest,
+  type TitleSource,
+} from "./shared/title-generator.js";
+export {
   DRY_RUN_ACTUATOR,
   MOVEMENT_CONTROL_METHODS,
   MovementControlError,

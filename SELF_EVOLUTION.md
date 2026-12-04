@@ -6,6 +6,45 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-04 (run 45, local): session auto-titling (hermes parity)
+
+**Audited:** `hermes-agent/agent/` remaining small candidates
+(`title_generator.py`, `tool_result_classification.py`). The latter turned
+out to be already ported as `fileMutationResultLanded` in
+`shared/tool-guardrails.ts` (a duplicate draft was discarded — ROADMAP
+corrected). bee-agent had no way to title sessions automatically.
+
+**Changed (additive):**
+- New `src/shared/title-generator.ts` (port of `title_generator.py`) with an
+  injected `TitleCompletion` so it stays provider-agnostic:
+  - `buildTitlePrompt` (match-user or pinned language), `buildTitleMessages`
+    (500-char snippets, **secret-redacted** before reaching the aux model);
+  - `cleanGeneratedTitle`: strips `<think>` blocks, markdown headings /
+    emphasis, straight + smart quotes, `Title:` prefixes (either side of
+    quotes), trailing punctuation incl. CJK, keeps first line, 80-char
+    grapheme-safe truncation;
+  - `generateSessionTitle`: timeout that **aborts** the completion via
+    `AbortSignal`, `onFailure(task, err)` (hermes' silent-drop fix), and a
+    deterministic **`heuristicTitle` fallback** (drops greetings, code,
+    URLs, `@diff/@git`; `@file:a/b.ts:3-9` → `b.ts`) so an aux-model outage
+    still yields a title (`source: "llm" | "heuristic"`);
+  - `autoTitleSession`: first-two-user-turns rule, never overwrites, and
+    **compare-and-set** re-check so a `/title` set mid-generation wins;
+    returns a typed outcome, never throws.
+- Exported from `src/index.ts`. New `title-generator.test.ts` (24 tests).
+
+**Test results:** `npm run build` ✅. `npm test` ✅ **555/555** (75 files).
+Typecheck unchanged at 71 pre-existing errors.
+
+**New idea (logged to ROADMAP):** **Title drift re-titling** — persist
+`titleSource` (`user` | `llm` | `heuristic`) beside the title; after a
+context compaction or every N turns, re-run titling on the compaction
+summary and replace only non-user titles when the new title's word overlap
+with the old drops below a threshold. Heuristic titles get upgraded to LLM
+titles opportunistically once the aux model is back.
+
+---
+
 ## 2026-12-04 (run 44, local): `movement.replay` from stored demonstrations
 
 **Audited:** the movement control plane (`movement/control.ts`) against the

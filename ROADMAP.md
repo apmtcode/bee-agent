@@ -81,8 +81,21 @@ unchecked items are queued. Keep this richer than you found it each run.
       Run 32 ported `subdirectory_hints.py` + `tools/threat_patterns.py`.
       Run 34 ported `message_sanitization.py`. Run 40 ported `markdown_tables.py`.
       Run 43 ported `context_references.py`.
-      Next small candidates: `title_generator.py`
-      (196), `tool_result_classification.py`.
+      Run 45 ported `title_generator.py` (`tool_result_classification.py`
+      was already covered by `fileMutationResultLanded` in tool-guardrails).
+      Next candidates: `context_compressor.py`, `insights.py`,
+      `manual_compression_feedback.py`.
+- [x] **Session auto-titling** (`shared/title-generator.ts`) — run 45.
+      Injected completion, redacted snippets, aborting timeout, heuristic
+      fallback, compare-and-set so user titles always win.
+- [ ] Wire `autoTitleSession` into the CLI/control-plane session flow:
+      fire-and-forget after the first assistant reply, store adapter over the
+      run store, `onTitle` → status line + `sessions.list`, `onFailure` →
+      operator warning. Add `/title <text>` to set a user title.
+- [ ] **Title drift re-titling**: persist `titleSource` (user/llm/heuristic);
+      after compaction or every N turns, re-title from the summary and replace
+      only non-user titles when word overlap with the old title falls below a
+      threshold; upgrade heuristic titles once the aux model recovers.
 - [x] **`@` context references** (`shared/context-references.ts`) — run 43.
       Port of hermes `context_references.py`: `@file:path[:a-b]` (quoted
       paths), `@folder:`, `@diff`, `@staged`, `@git:n`, `@url:`; workspace
