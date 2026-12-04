@@ -839,3 +839,17 @@ export {
   type RenderTableOptions,
   type StreamingTableRealignerOptions,
 } from "./shared/markdown-tables.js";
+export {
+  DRY_RUN_ACTUATOR,
+  MOVEMENT_CONTROL_METHODS,
+  MovementControlError,
+  MovementControlService,
+  describeReplay,
+  describeTraining,
+  isMovementControlMethod,
+} from "./movement/control.js";
+export type {
+  MovementControlServiceOptions,
+  MovementReplaySummary,
+  MovementTrainSummary,
+} from "./movement/control.js";

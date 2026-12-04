@@ -6,6 +6,62 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-04 (run 42, local): `movement.replay` through the safe actuation stack
+
+**Audited:** the movement backlog. Run 41 put recording, training and
+generation on the control plane, but a generated gesture still could not be
+*performed*: the safety stack (`createActuationStack` + `guardedReplay`) was
+library-only, and nothing ever saved the plausibility profile that
+`guardedReplay` requires.
+
+**Changed (additive):**
+- `movement.train` now fits a `PlausibilityProfile` on the same training
+  demonstrations and saves it beside the model
+  (`<name>.plausibility.json`). The summary gains `plausibilityPath` and
+  `plausibilityLabels`.
+- New RPC `movement.replay` (`MovementControlService.replay`): generates an
+  episode from a promoted model and runs it through `guardedReplay`, which
+  applies the plausibility gate, then the governor (rate, velocity, window
+  region), then the SafeActuator release guarantees.
+  - The default actuator is the reserved `"dry-run"`. It is a
+    `RecordingActuator` on a **virtual clock**, so the governor still sees
+    real timing, but the call returns instantly and deterministically.
+    The response includes the clamped events that would have been
+    performed (capped at 2000).
+  - Live actuation has four gates: a registered actuator, server-side
+    `allowLiveActuation`, a configured `auditSink` (live replay is audited
+    or refused), and `live: true` on the request. Only one live replay
+    can run at a time.
+  - Supports `profile` (strict/assisted), `window` confinement, `speed`,
+    `maxEvents`, `maxScore` and `ignoreFeatures`, all validated.
+    Implausible output becomes `replay refused: …`; a governor stop
+    becomes `replay stopped by governor: …`. Nothing reaches the actuator
+    when plausibility fails.
+  - `describeReplay` produces a one-line operator message.
+    `ControlPlaneResultMap` now types `movement.replay`. The control
+    module is exported from `src/index.ts`.
+- New `src/movement/control-replay.test.ts` with 7 tests: profile
+  persisted on train, the dry-run virtual clock, refusal without a
+  profile, the implausibility veto with zero actuator calls, the full
+  live gate ladder (including a governor velocity stop at 20x speed that
+  still releases the held button and is audited), param validation and
+  the reserved name, and window confinement (strict rejects, assisted
+  clamps).
+
+**Test results:** `npm run build` ✅. `npm test` ✅ **505/505** across 72
+files. The new test file passed 4 times in a row. `tsc` reports no errors
+in the touched files.
+
+**New idea (logged to ROADMAP):** **Replay rehearsal diff.** Before any
+live replay, automatically dry-run the same episode first. Then compare
+the live actuator's audit trail against the dry-run `performed` list,
+event by event. Divergence (e.g. an OS adapter dropping or reordering
+events) trips a breaker that disables that actuator until an operator
+re-enables it. This gives end-to-end verification of an OS adapter
+without screen capture.
+
+---
+
 ## 2026-12-04 (run 41, local): movement subsystem on the control plane
 
 **Audited:** the movement backlog in ROADMAP. Recording sessions (run 39),

@@ -28,6 +28,7 @@ import {
   isMovementControlMethod,
   MovementControlError,
   type MovementControlService,
+  type MovementReplaySummary,
   type MovementTrainSummary,
 } from "../movement/control.js";
 import type { MovementRecordingStatus, MovementRecordingSummary } from "../movement/recording-session.js";
@@ -93,6 +94,7 @@ export interface ControlPlaneResultMap {
   "movement.record.start": MovementRecordingStatus;
   "movement.record.stop": MovementRecordingSummary;
   "movement.train": MovementTrainSummary;
+  "movement.replay": MovementReplaySummary;
   "cron.list": Awaited<ReturnType<OperatorCronService["listJobs"]>>;
   "cron.create": Awaited<ReturnType<OperatorCronService["createJob"]>>;
   "cron.runs": Awaited<ReturnType<OperatorCronService["listRuns"]>>;

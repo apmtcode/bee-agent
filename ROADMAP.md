@@ -297,9 +297,18 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
 - [x] Control-plane RPCs (run 41, `movement/control.ts`):
       `movement.sources.list`, `datasets.list`, `record.start/status/stop`,
       `train`, `models.get`, `generate` (dry-run episode only).
-- [ ] `movement.replay` RPC through the safe actuation stack (dry-run
-      `RecordingActuator` by default; real actuation needs explicit opt-in)
-      + CLI `movement` command mapping onto the RPCs.
+- [x] `movement.replay` RPC through the safe actuation stack (run 42):
+      dry-run `RecordingActuator` on a virtual clock by default; live
+      replay needs a registered actuator + `allowLiveActuation` + audit sink
+      + `live: true`. `movement.train` now saves the plausibility profile.
+- [ ] CLI `movement` command mapping onto the `movement.*` RPCs (record /
+      train / replay --dry-run with `describeTraining`/`describeReplay`).
+- [ ] **Replay rehearsal diff**: every live replay is preceded by a dry-run
+      of the same episode; compare the live audit trail to the dry-run
+      `performed` list event by event, and trip a per-actuator breaker on
+      divergence (dropped/reordered events) until an operator re-arms it.
+- [ ] `movement.replay` from a stored demonstration (`dataset` + episode
+      index, `skipPlausibility` allowed only for verbatim human recordings).
 - [ ] **Demonstration quota planner** (`movement.plan`): use dataset sizes and
       the last promotion record to report, per label, how many more
       demonstrations are needed for k-fold CV with at least N per fold, and
