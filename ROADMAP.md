@@ -317,12 +317,20 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       `deserializeMovementModel` pick the loader from the artifact `kind`.
 - [ ] `movement.train` RPC / CLI calls `trainAndPromoteMovementModel` and
       surfaces `record.regressed` + `reason` to the operator.
-- [ ] **Per-label promotion (mixture artifact)**: the gate currently picks one
-      kind for every label. Score candidates per label from the same CV pass
-      and persist a `kind: "mixture"` artifact that maps label → serialized
-      sub-model. A label with 2 demos keeps the template, a label with 40
-      direction-varied demos gets the regression model, and a future MLP is
-      used only on the labels where it actually wins.
+- [x] **Per-label promotion (mixture artifact)** — run 38.
+      `movement/mixture-model.ts` (`MixtureMovementModel`, `kind: "mixture"`,
+      label → serialized sub-model, nested mixtures rejected). CV scores now
+      carry `perLabel`. `selectPerLabelMovementModels` runs the gate for each
+      label with per-label incumbents. `trainAndPromoteMovementModel({ strategy:
+      "per-label" })` saves a mixture only when labels disagree, records
+      `routes`, and scores the combination as a pooled `mixture` CV entry.
+- [ ] Make `strategy: "per-label"` the default once `movement.train` surfaces
+      routes to the operator; show the route table in CLI `movement models`.
+- [ ] **Route-confidence gating**: a label whose winner beat the runner-up by
+      less than one fold standard deviation is marked `uncertain` in the record.
+      `guardedReplay` then requires plausibility resampling for uncertain
+      labels, so actuation is strictest exactly where the model choice was
+      a coin flip.
 - [ ] Nonlinear model #3: a small MLP/GRU on the same features/targets (pure TS
       SGD or MLX export via `src/training`). Promote it only if it beats the
       regression model through the promotion gate.

@@ -6,6 +6,50 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-03 (run 38, local): per-label movement model promotion (mixture artifact)
+
+**Audited:** the run-36 promotion gate. It chose one model kind for *every*
+label, so one sparse label (a single `tap` demo) and one rich,
+direction-varied label (`drag`) had to share a kind. That costs accuracy on
+one of them. Cross-validation already computed per-episode errors but threw
+away the label breakdown.
+
+**Changed (additive):**
+- `src/movement/mixture-model.ts`: `MixtureMovementModel` (`kind: "mixture"`).
+  It trains one sub-model per label on that label's episodes, using the
+  route's candidate (unassigned labels use the fallback or first candidate)
+  and routes `generate` by label. Its JSON artifact maps
+  label → `{ candidate, model }`. `fromJSON` takes the store's deserializer
+  to avoid an import cycle, and rejects nested mixtures and sub-models that
+  lack their label.
+- `store.ts`: `deserializeMovementModel` handles `"mixture"`.
+- `promotion.ts`:
+  - `MovementCandidateScore.perLabel`: pooled held-out error per label.
+  - `selectPerLabelMovementModels`: per-label gate with per-label incumbents.
+    Unscored labels keep their incumbent or fall back to the template.
+    Returns a pooled `mixture` score.
+  - `trainAndPromoteMovementModel({ strategy: "per-label" })`: persists a
+    mixture only when labels disagree, otherwise the plain model. The record
+    gains `strategy` and `routes`. The next run takes each label's incumbent
+    from its route, or from the old single-kind winner.
+  - The default `strategy` is still `"single"`, so existing behaviour is
+    unchanged.
+- Barrel exports.
+
+**Test results:** `tsc -p tsconfig.src.json` ✅. `npm run build` ✅.
+`npm test` ✅ **462/462** (68 files), 6 of them new. On a store with 15 `drag`
+demos and 1 `tap` demo, per-label promotion routes drag→regression and
+tap→template (insufficient data). The mixture's held-out error on drag
+equals the regression model's, so routing costs nothing.
+
+**New idea (logged to ROADMAP):** route-confidence gating. When a label's
+winner beat the runner-up by less than one fold standard deviation, mark the
+route `uncertain` and make `guardedReplay` require plausibility resampling
+for that label. That puts the strictest actuation checks where the model
+choice was a coin flip.
+
+---
+
 ## 2026-12-03 (run 37, local): Anthropic proxy uses adjacency-aware tool pairing repair
 
 **Audited:** the `/v1/messages` proxy path (`control-plane/anthropic-client.ts`

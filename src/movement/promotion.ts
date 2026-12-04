@@ -1,5 +1,6 @@
 import { evaluateMovementModel, TemplateMovementModel, type MovementEvalResult } from "./model.js";
 import type { MovementEpisode } from "./events.js";
+import { MixtureMovementModel } from "./mixture-model.js";
 import { RegressionMovementModel } from "./regression-model.js";
 import type { FileMovementDatasetStore, SerializableMovementModel } from "./store.js";
 
@@ -38,7 +39,11 @@ export type MovementCandidateScore = {
   foldErrors: number[];
   /** Standard deviation of `foldErrors`; a stability signal. */
   foldStdDev: number;
+  /** Pooled held-out error per label (labels never scored are omitted). Feeds per-label promotion. */
+  perLabel?: Record<string, MovementLabelScore>;
 };
+
+export type MovementLabelScore = { evaluated: number; meanNormalizedError: number; meanErrorPx: number };
 
 export type CrossValidationResult = {
   folds: number;
@@ -106,6 +111,21 @@ export function crossValidateMovementModels(
       perEpisode.push(...result.perEpisode);
     }
     if (perEpisode.length === 0) return emptyScore(candidate, kind);
+    const labelOf = new Map(episodes.map((e) => [e.id, e.label]));
+    const grouped = new Map<string, MovementEvalResult["perEpisode"]>();
+    for (const entry of perEpisode) {
+      const label = labelOf.get(entry.id) ?? "";
+      grouped.set(label, [...(grouped.get(label) ?? []), entry]);
+    }
+    const perLabel: Record<string, MovementLabelScore> = {};
+    for (const label of [...grouped.keys()].sort()) {
+      const group = grouped.get(label)!;
+      perLabel[label] = {
+        evaluated: group.length,
+        meanNormalizedError: mean(group.map((e) => e.normalizedError)),
+        meanErrorPx: mean(group.map((e) => e.errorPx)),
+      };
+    }
     return {
       name: candidate.name,
       kind,
@@ -114,6 +134,7 @@ export function crossValidateMovementModels(
       meanErrorPx: mean(perEpisode.map((e) => e.errorPx)),
       foldErrors,
       foldStdDev: stdDev(foldErrors),
+      perLabel,
     };
   });
   return { folds, scores: rankScores(scores) };
@@ -121,7 +142,7 @@ export function crossValidateMovementModels(
 
 export type PromotionDecision = {
   winner: { name: string; kind: string };
-  reason: "best-score" | "incumbent-within-margin" | "insufficient-data";
+  reason: "best-score" | "incumbent-within-margin" | "insufficient-data" | "per-label";
   challenger?: { name: string; kind: string; relativeImprovement: number };
 };
 
@@ -168,7 +189,93 @@ export function selectMovementModel(
   return { winner: { name: best.name, kind: best.kind }, reason: "best-score" };
 }
 
+export type PerLabelSelectionOptions = {
+  /** label → kind that served it last time; each label keeps its incumbent within the margin. */
+  incumbentKindByLabel?: Record<string, string>;
+  minRelativeImprovement?: number;
+};
+
+export type PerLabelSelection = {
+  /** label → winning candidate name. */
+  assignment: Record<string, string>;
+  decisions: Record<string, PromotionDecision>;
+  /**
+   * Pooled CV score of the per-label combination (name/kind "mixture"):
+   * each label contributes its winner's held-out errors. Fold errors are not
+   * tracked per label, so `foldErrors` is empty.
+   */
+  mixtureScore: MovementCandidateScore;
+};
+
+/**
+ * Run the promotion decision separately for every label using each
+ * candidate's `perLabel` CV scores. Labels with no held-out score keep their
+ * incumbent, or the first candidate (the template by default, the safest choice
+ * for a label with few demonstrations).
+ */
+export function selectPerLabelMovementModels(
+  scores: MovementCandidateScore[],
+  candidates: readonly MovementCandidate[],
+  labels: string[],
+  options: PerLabelSelectionOptions = {},
+): PerLabelSelection {
+  const assignment: Record<string, string> = {};
+  const decisions: Record<string, PromotionDecision> = {};
+  let evaluated = 0;
+  let sumNormalized = 0;
+  let sumPx = 0;
+  const perLabel: Record<string, MovementLabelScore> = {};
+  for (const label of [...new Set(labels)].sort()) {
+    const labelScores: MovementCandidateScore[] = scores.map((s) => {
+      const entry = s.perLabel?.[label];
+      return {
+        name: s.name,
+        kind: s.kind,
+        evaluated: entry?.evaluated ?? 0,
+        meanNormalizedError: entry?.meanNormalizedError ?? 0,
+        meanErrorPx: entry?.meanErrorPx ?? 0,
+        foldErrors: [],
+        foldStdDev: 0,
+      };
+    });
+    const decision = selectMovementModel(labelScores, candidates, {
+      incumbentKind: options.incumbentKindByLabel?.[label],
+      minRelativeImprovement: options.minRelativeImprovement,
+    });
+    assignment[label] = decision.winner.name;
+    decisions[label] = decision;
+    const won = labelScores.find((s) => s.name === decision.winner.name);
+    if (won && won.evaluated > 0) {
+      evaluated += won.evaluated;
+      sumNormalized += won.meanNormalizedError * won.evaluated;
+      sumPx += won.meanErrorPx * won.evaluated;
+      perLabel[label] = { evaluated: won.evaluated, meanNormalizedError: won.meanNormalizedError, meanErrorPx: won.meanErrorPx };
+    }
+  }
+  return {
+    assignment,
+    decisions,
+    mixtureScore: {
+      name: "mixture",
+      kind: "mixture",
+      evaluated,
+      meanNormalizedError: evaluated > 0 ? sumNormalized / evaluated : 0,
+      meanErrorPx: evaluated > 0 ? sumPx / evaluated : 0,
+      foldErrors: [],
+      foldStdDev: 0,
+      perLabel,
+    },
+  };
+}
+
 export const MOVEMENT_PROMOTION_RECORD_VERSION = 1;
+
+export type MovementPromotionRoute = {
+  candidate: string;
+  kind: string;
+  reason: PromotionDecision["reason"];
+  relativeImprovement?: number;
+};
 
 export type MovementPromotionRecord = {
   version: typeof MOVEMENT_PROMOTION_RECORD_VERSION;
@@ -181,6 +288,10 @@ export type MovementPromotionRecord = {
   reason: PromotionDecision["reason"];
   challenger?: PromotionDecision["challenger"];
   scores: MovementCandidateScore[];
+  /** "single" (one kind for every label) or "per-label". Absent in records written before per-label promotion. */
+  strategy?: "single" | "per-label";
+  /** Per-label routing decisions (per-label strategy only). Seeds next run's per-label incumbents. */
+  routes?: Record<string, MovementPromotionRoute>;
   previous?: { kind: string; meanNormalizedError?: number; createdAt: string };
   /**
    * True when the winner's cross-validated error is worse than the previous
@@ -200,6 +311,12 @@ export type TrainAndPromoteOptions = {
   minRelativeImprovement?: number;
   /** Relative CV-error increase vs the previous record that counts as a regression. Default 0.1. */
   regressionTolerance?: number;
+  /**
+   * "single" (default) persists one kind for every label. "per-label" picks a
+   * winner per label and persists a `kind: "mixture"` artifact when labels
+   * disagree; if every label picks the same candidate the plain model is saved.
+   */
+  strategy?: "single" | "per-label";
   now?: () => Date;
 };
 
@@ -225,17 +342,52 @@ export async function trainAndPromoteMovementModel(
 
   const previous = await store.loadPromotionRecord<MovementPromotionRecord>(options.name);
   const cv = crossValidateMovementModels(candidates, episodes, { folds: options.folds });
-  const decision = selectMovementModel(cv.scores, candidates, {
-    incumbentKind: previous?.winner.kind,
-    minRelativeImprovement: options.minRelativeImprovement,
-  });
+  const labels = [...new Set(episodes.map((e) => e.label))].sort();
+  const strategy = options.strategy ?? "single";
 
-  const chosen = candidates.find((c) => c.name === decision.winner.name)!;
-  const model = chosen.create();
-  model.train(episodes);
+  let decision: PromotionDecision;
+  let model: SerializableMovementModel;
+  let routes: Record<string, MovementPromotionRoute> | undefined;
+  const scores = cv.scores.slice();
+  if (strategy === "per-label") {
+    const selection = selectPerLabelMovementModels(cv.scores, candidates, labels, {
+      incumbentKindByLabel: previousKindByLabel(previous, labels),
+      minRelativeImprovement: options.minRelativeImprovement,
+    });
+    routes = {};
+    for (const label of labels) {
+      const d = selection.decisions[label]!;
+      routes[label] = {
+        candidate: d.winner.name,
+        kind: d.winner.kind,
+        reason: d.reason,
+        ...(d.challenger ? { relativeImprovement: d.challenger.relativeImprovement } : {}),
+      };
+    }
+    const distinct = [...new Set(Object.values(selection.assignment))];
+    if (distinct.length === 1) {
+      const chosen = candidates.find((c) => c.name === distinct[0])!;
+      model = chosen.create();
+      model.train(episodes);
+      decision = { winner: { name: chosen.name, kind: model.kind }, reason: "per-label" };
+    } else {
+      model = new MixtureMovementModel(selection.assignment, candidates);
+      model.train(episodes);
+      scores.push(selection.mixtureScore);
+      decision = { winner: { name: "mixture", kind: "mixture" }, reason: "per-label" };
+    }
+  } else {
+    decision = selectMovementModel(cv.scores, candidates, {
+      incumbentKind: previous?.winner.kind,
+      minRelativeImprovement: options.minRelativeImprovement,
+    });
+    const chosen = candidates.find((c) => c.name === decision.winner.name)!;
+    model = chosen.create();
+    model.train(episodes);
+  }
   const modelPath = await store.saveModel(options.name, model);
 
-  const winnerScore = cv.scores.find((s) => s.name === decision.winner.name);
+  const winnerScore = scores.find((s) => s.name === decision.winner.name);
   const previousScore = previous?.scores.find((s) => s.name === previous.winner.name);
   const tolerance = Math.max(0, options.regressionTolerance ?? 0.1);
   const regressed =
@@ -250,12 +402,14 @@ export async function trainAndPromoteMovementModel(
     name: options.name,
     createdAt: (options.now ?? (() => new Date()))().toISOString(),
     episodes: episodes.length,
-    labels: [...new Set(episodes.map((e) => e.label))].sort(),
+    labels,
     folds: cv.folds,
     winner: { name: decision.winner.name, kind: model.kind },
     reason: decision.reason,
     ...(decision.challenger ? { challenger: decision.challenger } : {}),
-    scores: cv.scores,
+    scores,
+    strategy,
+    ...(routes ? { routes } : {}),
     ...(previous
       ? {
           previous: {
@@ -271,6 +425,17 @@ export async function trainAndPromoteMovementModel(
   };
   const recordPath = await store.savePromotionRecord(options.name, record);
   return { record, model, modelPath, recordPath };
+}
+
+/** Per-label incumbents: the previous route's kind, else the previous single-kind winner. */
+function previousKindByLabel(previous: MovementPromotionRecord | undefined, labels: string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!previous) return out;
+  for (const label of labels) {
+    const kind = previous.routes?.[label]?.kind ?? (previous.winner.kind !== "mixture" ? previous.winner.kind : undefined);
+    if (kind) out[label] = kind;
+  }
+  return out;
 }
 
 function candidateKind(candidate: MovementCandidate, scores: MovementCandidateScore[]): string {

@@ -11,6 +11,7 @@ import {
 } from "./events.js";
 import { TemplateMovementModel, type MovementModel, type SerializedTemplateModel } from "./model.js";
 import { RegressionMovementModel, type SerializedRegressionModel } from "./regression-model.js";
+import { MixtureMovementModel, type SerializedMixtureModel } from "./mixture-model.js";
 import { parsePlausibilityProfile, type PlausibilityProfile } from "./plausibility.js";
 
 /** A movement model that can be persisted as a JSON artifact with a `kind` discriminator. */
@@ -27,6 +28,8 @@ export function deserializeMovementModel(data: unknown): SerializableMovementMod
       return TemplateMovementModel.fromJSON(data as SerializedTemplateModel);
     case "regression":
       return RegressionMovementModel.fromJSON(data as SerializedRegressionModel);
+    case "mixture":
+      return MixtureMovementModel.fromJSON(data as SerializedMixtureModel, deserializeMovementModel);
     default:
       throw new Error(`unknown movement model kind: ${String(kind)}`);
   }

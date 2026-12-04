@@ -608,14 +608,21 @@ export {
   assignMovementFolds,
   crossValidateMovementModels,
   selectMovementModel,
+  selectPerLabelMovementModels,
   trainAndPromoteMovementModel,
 } from "./movement/promotion.js";
+export { MixtureMovementModel } from "./movement/mixture-model.js";
+export type { MixtureCandidateFactory, MixtureRoute, MixtureSubModel, SerializedMixtureModel } from "./movement/mixture-model.js";
 export type {
   CrossValidationOptions,
   CrossValidationResult,
   MovementCandidate,
   MovementCandidateScore,
+  MovementLabelScore,
   MovementPromotionRecord,
+  MovementPromotionRoute,
+  PerLabelSelection,
+  PerLabelSelectionOptions,
   PromotionDecision,
   SelectMovementModelOptions,
   TrainAndPromoteOptions,
