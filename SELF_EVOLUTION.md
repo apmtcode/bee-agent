@@ -6,6 +6,58 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-04 (run 41, local): movement subsystem on the control plane
+
+**Audited:** the movement backlog in ROADMAP. Recording sessions (run 39),
+promotion (runs 36/38) and the consent purge (run 21) all existed as
+libraries, but none of them could be reached from the operator control
+plane. Three open items asked for the same wiring: the
+`movement.record.*` RPCs, the `movement.train` RPC, and calling the purge
+from `consent.revoke`.
+
+**Changed (additive):**
+- New `src/movement/control.ts`: `MovementControlService`. The server sends
+  it eight RPCs: `movement.sources.list`, `movement.datasets.list`,
+  `movement.record.start/status/stop`, `movement.train`,
+  `movement.models.get` and `movement.generate`.
+  - Input sources are named factories. The first one is the default. In
+    production this would be an OS adapter; tests use simulated sources.
+  - `movement.generate` is a dry run only. It returns an episode and never
+    actuates.
+  - `movement.train` returns a short summary: winner, reason, strategy,
+    routes, the `regressed` flag, scores, and a one-line `message` built by
+    `describeTraining`.
+  - Every parameter is validated. `MovementConsentError` becomes
+    `INVALID_REQUEST` and unknown ids become `NOT_FOUND`.
+- `OperatorControlPlaneServer` takes a new optional `movement` option. Its
+  `default:` branch sends `movement.*` calls to the service. If the option is
+  not set, those calls return a clear error.
+- `capture.consents.revoke` now also runs `movement.onConsentRevoked`. The
+  purge runs even when the grant id is unknown.
+- **Privacy fix:** `MovementRecordingManager.discard(id)`. When a grant was
+  revoked during a recording, `stop` used to call `append`. `append` re-checks
+  consent, so if another grant was still active the recording was saved and
+  stamped with that other grant. On revoke, recordings under the revoked grant
+  are now discarded and nothing is saved. A test covers this.
+- Typed results in `ControlPlaneResultMap` for record.start/stop and train.
+
+**Test results:** build ✅. Tests ✅ **498/498** across 71 files (9 new in
+`movement/control.test.ts`: the full record → train → models.get → generate
+flow over RPC, the consent and parameter gates, training-export gating, model
+name path-traversal rejection, and revoke-with-a-second-active-grant). No new
+typecheck errors in the files touched.
+
+**New idea (logged to ROADMAP):** **Demonstration quota planner.** Before
+`movement.train`, `movement.plan` would read the dataset sizes and the last
+promotion record. For each label it would report how many more
+demonstrations are needed to reach k-fold CV with at least N per fold, and
+where the CV variance between kinds is high enough that more data would
+likely change the winner. It would return a ready-made
+`movement.record.start` call with an `until` quota. This turns "record some
+data" into a guided, measurable step.
+
+---
+
 ## 2026-12-03 (run 40, local): display-width-aware markdown table realigner
 
 **Audited:** `hermes-agent/agent/markdown_tables.py` (309 lines), one of the

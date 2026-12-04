@@ -25,6 +25,13 @@ import {
 } from "./push-store.js";
 import { buildRuntimeEventFilter, type RuntimeEventFamily } from "./subscriptions.js";
 import {
+  isMovementControlMethod,
+  MovementControlError,
+  type MovementControlService,
+  type MovementTrainSummary,
+} from "../movement/control.js";
+import type { MovementRecordingStatus, MovementRecordingSummary } from "../movement/recording-session.js";
+import {
   buildWebhookChatRemoteId,
   buildWebhookChatReplyRequest,
   buildWebhookChatSessionMetadata,
@@ -83,6 +90,9 @@ export type ControlPlaneResponse<T = unknown> = ControlPlaneSuccess<T> | Control
  * Extend it one method-family at a time as call sites are typed.
  */
 export interface ControlPlaneResultMap {
+  "movement.record.start": MovementRecordingStatus;
+  "movement.record.stop": MovementRecordingSummary;
+  "movement.train": MovementTrainSummary;
   "cron.list": Awaited<ReturnType<OperatorCronService["listJobs"]>>;
   "cron.create": Awaited<ReturnType<OperatorCronService["createJob"]>>;
   "cron.runs": Awaited<ReturnType<OperatorCronService["listRuns"]>>;
@@ -185,6 +195,12 @@ export type ControlPlaneServerOptions = {
   platformBreakers?: FilePlatformBreakerStore;
   fetchImpl?: typeof fetch;
   env?: EnvReader;
+  /**
+   * Movement-learning subsystem. When set, `movement.*` RPCs are routed to it
+   * and `capture.consents.revoke` also discards that grant's in-flight
+   * recordings and erases the movement data it authorized.
+   */
+  movement?: MovementControlService;
 };
 
 export type PairingTicketCreateResult = PairingTicket;
@@ -1741,7 +1757,10 @@ export class OperatorControlPlaneServer {
         case "capture.consents.revoke": {
           const grantId = getString(request.params, "grantId");
           const grant = await this.options.runtime.revokeCaptureConsent(grantId);
-          return grant ? ok(grant) : notFound(`unknown capture consent: ${grantId}`);
+          // Purge even for an unknown grant: stale data must not outlive a lost grant record.
+          const movement = this.options.movement ? await this.options.movement.onConsentRevoked(grantId) : undefined;
+          if (!grant) return notFound(`unknown capture consent: ${grantId}`);
+          return ok(movement ? { ...grant, movement } : grant);
         }
         case "capture.browser.record":
           return ok(await this.options.runtime.recordBrowserCapture(getBrowserCaptureInput(request.params)));
@@ -1774,9 +1793,16 @@ export class OperatorControlPlaneServer {
         case "cron.runs":
           return ok(await this.cron.listRuns(getOptionalString(request.params, "jobId")));
         default:
+          if (isMovementControlMethod(request.method)) {
+            if (!this.options.movement) return invalidRequest("movement subsystem is not configured");
+            return ok(await this.options.movement.handle(request.method, request.params));
+          }
           return invalidRequest(`unknown method: ${request.method}`);
       }
     } catch (error) {
+      if (error instanceof MovementControlError) {
+        return error.code === "NOT_FOUND" ? notFound(error.message) : invalidRequest(error.message);
+      }
       if (error instanceof PairingTicketError) {
         return error.code === "NOT_FOUND"
           ? notFound(error.message)

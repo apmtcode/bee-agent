@@ -188,12 +188,25 @@ export class MovementRecordingManager {
     return await session.summary;
   }
 
+  /**
+   * Stop a session and throw its recording away without persisting anything.
+   * Used when the grant that authorized it is revoked: `append` would otherwise
+   * re-stamp the data under whichever other grant is still active. Idempotent;
+   * if the session was already stopped its earlier summary is returned.
+   */
+  async discard(id: string): Promise<MovementRecordingSummary> {
+    const session = this.sessions.get(id);
+    if (!session) throw new Error(`unknown movement recording: ${id}`);
+    session.summary ??= this.finalize(session, { persist: false });
+    return await session.summary;
+  }
+
   /** Stop every active session (e.g. on shutdown or consent revocation). */
   async stopAll(): Promise<MovementRecordingSummary[]> {
     return await Promise.all(this.active().map((s) => this.stop(s.id)));
   }
 
-  private async finalize(session: Session): Promise<MovementRecordingSummary> {
+  private async finalize(session: Session, opts: { persist?: boolean } = {}): Promise<MovementRecordingSummary> {
     const { status, options } = session;
     if (status.state === "recording") status.state = "stopped";
     session.abort.abort();
@@ -246,6 +259,10 @@ export class MovementRecordingManager {
       fragmentsDiscarded,
     };
     if (segments.length === 0) return summary;
+    if (opts.persist === false) {
+      summary.error = "recording discarded; nothing was saved";
+      return summary;
+    }
     try {
       const append = await this.options.store.append(segments);
       summary.append = append;

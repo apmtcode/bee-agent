@@ -287,15 +287,25 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       (stamped on append, propagated by `segmentEpisode`); `purgeByGrant`,
       `purgeInactiveGrants`, `provenance()`, `revokeConsentAndPurgeMovement`.
       Derived episodes from a no-longer-active grant are rejected on append.
-- [ ] Call `revokeConsentAndPurgeMovement` from the `consent.revoke` control-plane
-      handler when a movement store is configured, and return the purge counts.
+- [x] Purge on `capture.consents.revoke` (run 41): when a `movement` service
+      is configured, the server discards that grant's in-flight recordings and
+      returns `movement: { discardedRecordings, purge }` with the grant.
 - [ ] **Consent receipts**: each purge writes an HMAC-signed JSON receipt to
       `<movementRoot>/receipts/` (grantId, per-label erased counts, dataset
       sha256 before/after, timestamp) — verifiable proof of erasure that contains
       no input events; `movement.receipts.list` RPC.
-- [ ] Wire into control plane: `movement.record.start/stop`, `movement.train`,
-      `movement.generate`, `movement.replay` (dry-run via RecordingActuator by
-      default; real actuation needs explicit opt-in) + CLI `movement` command.
+- [x] Control-plane RPCs (run 41, `movement/control.ts`):
+      `movement.sources.list`, `datasets.list`, `record.start/status/stop`,
+      `train`, `models.get`, `generate` (dry-run episode only).
+- [ ] `movement.replay` RPC through the safe actuation stack (dry-run
+      `RecordingActuator` by default; real actuation needs explicit opt-in)
+      + CLI `movement` command mapping onto the RPCs.
+- [ ] **Demonstration quota planner** (`movement.plan`): use dataset sizes and
+      the last promotion record to report, per label, how many more
+      demonstrations are needed for k-fold CV with at least N per fold, and
+      flag labels where high CV variance between kinds means more data could
+      change the winner. Emit a `movement.record.start` call with an `until`
+      quota (pairs with the live gesture-count heartbeat).
 - [ ] Real OS adapters behind the interfaces: macOS `CGEventTap` source /
       `CGEventPost` actuator via a small helper binary; keep out of tests.
 - [x] Segmentation: `segmentEpisode` (`movement/segment.ts`) — run 13. Splits a
@@ -313,9 +323,9 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       with `keepRaw`. If consent is revoked mid-session, nothing is saved.
       `stop` is idempotent, `stopAll` exists, and only one active session is
       allowed per label.
-- [ ] Wire `MovementRecordingManager` into the control plane as
-      `movement.record.start/stop/status` RPCs (source = OS adapter, or
-      simulated in tests), and call `stopAll()` from `consent.revoke`.
+- [x] `MovementRecordingManager` wired into the control plane (run 41). Revoke
+      uses the new `discard(id)`, not `stopAll()`, so a recording under a
+      revoked grant is never re-stamped under another grant that is still active.
 - [ ] **Live gesture-count heartbeat**: have the manager run an incremental
       segmenter over the stream so `status()` reports gestures captured so
       far ("12 drags, 30 clicks"). It can auto-stop once every requested
@@ -341,8 +351,8 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       and writes `<name>.promotion.json` with fold scores, the previous winner,
       and a `regressed` flag. `FileMovementDatasetStore.loadAnyModel` +
       `deserializeMovementModel` pick the loader from the artifact `kind`.
-- [ ] `movement.train` RPC / CLI calls `trainAndPromoteMovementModel` and
-      surfaces `record.regressed` + `reason` to the operator.
+- [x] `movement.train` RPC (run 41) returns winner/reason/routes/regressed and
+      a one-line `message`. CLI surface is still open (see `movement.replay` item).
 - [x] **Per-label promotion (mixture artifact)** — run 38.
       `movement/mixture-model.ts` (`MixtureMovementModel`, `kind: "mixture"`,
       label → serialized sub-model, nested mixtures rejected). CV scores now
