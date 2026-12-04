@@ -154,6 +154,13 @@ export class FileMovementDatasetStore {
     return grant;
   }
 
+  /** Whether a consent grant is still active (used to refuse replaying data from a revoked grant). */
+  async isGrantActive(grantId: string): Promise<boolean> {
+    const now = this.now();
+    const grants = await this.options.consent.listActive(now);
+    return grants.some((grant) => grant.id === grantId && isConsentGrantActive(grant, now));
+  }
+
   /** Validate and append episodes to their label's dataset. Invalid episodes are rejected individually. */
   async append(episodes: MovementEpisode[]): Promise<AppendEpisodesResult> {
     const grant = await this.requireRecordingConsent();

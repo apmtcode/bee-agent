@@ -12,6 +12,7 @@ import {
   ImplausibleEpisodeError,
   PLAUSIBILITY_FEATURES,
   type PlausibilityFeature,
+  type PlausibilityProfile,
 } from "./plausibility.js";
 import { RecordingActuator, type InputActuator, type ReplayResult } from "./replay.js";
 import type { SafeActuatorReleaseReport } from "./safe-actuator.js";
@@ -34,7 +35,8 @@ import { MovementConsentError, type FileMovementDatasetStore, type MovementPurge
  * an OS adapter, tests register simulated sources.
  *
  * `movement.generate` returns an episode only. `movement.replay` sends a
- * generated episode through the full safety stack (plausibility gate,
+ * generated episode (or a stored demonstration: `dataset` + `episode`)
+ * through the full safety stack (plausibility gate,
  * governor, SafeActuator release guarantees). By default it targets the
  * built-in "dry-run" actuator on a virtual clock and reports exactly what
  * would have been performed. Real actuation requires all of: a registered
@@ -62,16 +64,32 @@ export type MovementControlServiceOptions = {
 
 export const DRY_RUN_ACTUATOR = "dry-run";
 
+/** Where a replayed episode came from. */
+export type MovementReplaySource =
+  | { kind: "model"; model: string }
+  | {
+      kind: "dataset";
+      dataset: string;
+      episodeId: string;
+      /** Zero-based position of the episode in its dataset. */
+      index: number;
+      /** Which plausibility gate was applied to the demonstration. */
+      gate: "model-profile" | "leave-one-out" | "skipped";
+    };
+
 export type MovementReplaySummary = {
+  /** Model name, or the dataset label for stored demonstrations. */
   model: string;
+  /** Model kind, or "demonstration" for stored demonstrations. */
   kind: string;
+  source: MovementReplaySource;
   label: string;
   actuator: string;
   dryRun: boolean;
   profile: ActuationProfileName;
   replay: ReplayResult;
   governor: GovernorStats;
-  plausibility: { plausible: true; worst?: { feature: PlausibilityFeature; score: number } };
+  plausibility: { plausible: true; worst?: { feature: PlausibilityFeature; score: number }; skipped?: true };
   release: SafeActuatorReleaseReport;
   /** Dry-run only: the events the actuator would have performed (after clamping), capped. */
   performed?: MovementEvent[];
@@ -355,11 +373,7 @@ export class MovementControlService {
       os = factory();
     }
 
-    const { name, model, episode } = await this.generateEpisode(params);
-    const plausibility = await this.store.loadPlausibilityProfile(name);
-    if (!plausibility) {
-      throw new MovementControlError("INVALID_REQUEST", `no plausibility profile for model ${name}; run movement.train first`);
-    }
+    const { name, kind, episode, profile: plausibility, source } = await this.resolveReplayEpisode(params);
 
     // Dry-run runs on a virtual clock: instant, deterministic, and the governor
     // still sees the episode's real timing.
@@ -391,13 +405,17 @@ export class MovementControlService {
           ...(clock ? { sleep: clock.sleep } : {}),
           ...(speed !== undefined ? { speed } : {}),
           ...(maxEvents !== undefined ? { maxEvents } : {}),
-          plausibility: {
-            profile: plausibility,
-            options: {
-              ...(maxScore !== undefined ? { maxScore } : {}),
-              ...(ignore ? { ignore: ignore as PlausibilityFeature[] } : {}),
-            },
-          },
+          ...(plausibility
+            ? {
+                plausibility: {
+                  profile: plausibility,
+                  options: {
+                    ...(maxScore !== undefined ? { maxScore } : {}),
+                    ...(ignore ? { ignore: ignore as PlausibilityFeature[] } : {}),
+                  },
+                },
+              }
+            : { skipPlausibility: true }),
         });
       } finally {
         release = await stack.dispose();
@@ -417,14 +435,15 @@ export class MovementControlService {
     const worst = result.assessment?.worst;
     const summary: MovementReplaySummary = {
       model: name,
-      kind: model.kind,
+      kind,
+      source,
       label: episode.label,
       actuator: actuatorName,
       dryRun,
       profile: profileName,
       replay: result.replay,
       governor: result.governor,
-      plausibility: { plausible: true, ...(worst ? { worst } : {}) },
+      plausibility: { plausible: true, ...(worst ? { worst } : {}), ...(plausibility ? {} : { skipped: true as const }) },
       release,
       message: "",
     };
@@ -434,6 +453,113 @@ export class MovementControlService {
     }
     summary.message = describeReplay(summary);
     return summary;
+  }
+
+  /**
+   * Resolve the episode `movement.replay` should perform plus its plausibility
+   * gate. Two mutually exclusive sources:
+   * - `model` + `label` (+ `start`/`end`): a freshly generated episode, always
+   *   gated by the model's trained plausibility profile.
+   * - `dataset` + `episode` (index, negative from the end, or episode id): a
+   *   stored human demonstration replayed verbatim. It must carry consent
+   *   provenance whose grant is still active. It is gated by `model`'s profile
+   *   when given, else by a leave-one-out profile fitted on the label's other
+   *   demonstrations; `skipPlausibility: true` is honoured only here, since a
+   *   verbatim human recording is plausible by construction.
+   */
+  private async resolveReplayEpisode(params: Params): Promise<{
+    name: string;
+    kind: string;
+    episode: MovementEpisode;
+    profile: PlausibilityProfile | undefined;
+    source: MovementReplaySource;
+  }> {
+    const dataset = optionalString(params, "dataset");
+    const skip = optionalBoolean(params, "skipPlausibility") ?? false;
+    if (dataset === undefined) {
+      if (params?.episode !== undefined) {
+        throw new MovementControlError("INVALID_REQUEST", "episode requires dataset (the demonstration's label)");
+      }
+      if (skip) {
+        throw new MovementControlError(
+          "INVALID_REQUEST",
+          "skipPlausibility is only allowed when replaying a stored human demonstration (dataset + episode)",
+        );
+      }
+      const { name, model, episode } = await this.generateEpisode(params);
+      const profile = await this.store.loadPlausibilityProfile(name);
+      if (!profile) {
+        throw new MovementControlError("INVALID_REQUEST", `no plausibility profile for model ${name}; run movement.train first`);
+      }
+      return { name, kind: model.kind, episode, profile, source: { kind: "model", model: name } };
+    }
+
+    for (const key of ["label", "start", "end"] as const) {
+      if (params?.[key] !== undefined) {
+        throw new MovementControlError(
+          "INVALID_REQUEST",
+          `${key} does not apply to dataset replay (stored demonstrations replay verbatim)`,
+        );
+      }
+    }
+    if (dataset.trim() === "") throw new MovementControlError("INVALID_REQUEST", "dataset must be a non-empty string");
+    const ref = params?.episode;
+    if (ref === undefined) throw new MovementControlError("INVALID_REQUEST", "dataset replay requires episode (index or id)");
+    if (!(typeof ref === "string" && ref.trim() !== "") && !(typeof ref === "number" && Number.isInteger(ref))) {
+      throw new MovementControlError("INVALID_REQUEST", "episode must be an integer index or a non-empty episode id");
+    }
+    const episodes = await this.store.readEpisodes(dataset);
+    if (episodes.length === 0) throw new MovementControlError("NOT_FOUND", `no movement dataset: ${dataset}`);
+    const index =
+      typeof ref === "number"
+        ? ref < 0
+          ? episodes.length + ref
+          : ref
+        : episodes.findIndex((candidate) => candidate.id === ref);
+    const episode = index >= 0 ? episodes[index] : undefined;
+    if (!episode) {
+      throw new MovementControlError(
+        "NOT_FOUND",
+        typeof ref === "number"
+          ? `episode index ${ref} out of range for ${dataset} (${episodes.length} episodes)`
+          : `no episode ${ref} in ${dataset}`,
+      );
+    }
+    if (!episode.consentGrantId) {
+      throw new MovementControlError(
+        "INVALID_REQUEST",
+        `episode ${episode.id} has no consent provenance; only recorded demonstrations can be replayed`,
+      );
+    }
+    if (!(await this.store.isGrantActive(episode.consentGrantId))) {
+      throw new MovementControlError(
+        "CONSENT_REQUIRED",
+        `the consent grant that authorized episode ${episode.id} is no longer active`,
+      );
+    }
+
+    const base = { kind: "dataset" as const, dataset, episodeId: episode.id, index };
+    if (skip) {
+      return { name: dataset, kind: "demonstration", episode, profile: undefined, source: { ...base, gate: "skipped" } };
+    }
+    const modelName = optionalString(params, "model");
+    if (modelName !== undefined) {
+      const name = validModelName(this.store, modelName);
+      const profile = await this.store.loadPlausibilityProfile(name);
+      if (!profile) {
+        throw new MovementControlError("INVALID_REQUEST", `no plausibility profile for model ${name}; run movement.train first`);
+      }
+      return { name: dataset, kind: "demonstration", episode, profile, source: { ...base, gate: "model-profile" } };
+    }
+    const profile = fitPlausibilityProfile(episodes.filter((_, i) => i !== index));
+    if (!profile.labels.some((entry) => entry.label === dataset)) {
+      throw new MovementControlError(
+        "INVALID_REQUEST",
+        `too few other demonstrations of ${dataset} to fit a leave-one-out plausibility profile; ` +
+          "pass model to use a trained profile, or skipPlausibility: true to replay the verbatim recording ungated",
+      );
+    }
+    return { name: dataset, kind: "demonstration", episode, profile, source: { ...base, gate: "leave-one-out" } };
   }
 
   /**
@@ -463,13 +589,18 @@ export function describeTraining(record: MovementPromotionRecord): string {
 
 export function describeReplay(summary: MovementReplaySummary): string {
   const mode = summary.dryRun ? "dry-run" : `LIVE via ${summary.actuator}`;
+  const subject =
+    summary.source.kind === "dataset"
+      ? `demonstration ${summary.source.dataset}#${summary.source.index}`
+      : `${summary.model}/${summary.label}`;
+  const gate = summary.plausibility.skipped ? "; plausibility gate skipped (verbatim recording)" : "";
   const g = summary.governor;
   const adjusted = g.clamped + g.delayed > 0 ? `, governor clamped ${g.clamped}/delayed ${g.delayed}` : "";
   const cut = summary.replay.aborted ? " (stopped early)" : "";
   const worst = summary.plausibility.worst
     ? `; worst plausibility ${summary.plausibility.worst.feature}=${summary.plausibility.worst.score.toFixed(1)}σ`
     : "";
-  return `${summary.model}/${summary.label} ${mode} [${summary.profile}]: ${summary.replay.performed} events over ${Math.round(summary.replay.sleptMs)}ms${adjusted}${cut}${worst}.`;
+  return `${subject} ${mode} [${summary.profile}]: ${summary.replay.performed} events over ${Math.round(summary.replay.sleptMs)}ms${adjusted}${cut}${worst}${gate}.`;
 }
 
 function validModelName(store: FileMovementDatasetStore, name: string): string {

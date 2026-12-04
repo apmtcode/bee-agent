@@ -6,6 +6,48 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-04 (run 44, local): `movement.replay` from stored demonstrations
+
+**Audited:** the movement control plane (`movement/control.ts`) against the
+ROADMAP backlog. `movement.replay` could only perform freshly *generated*
+episodes; the recorded human demonstrations themselves — the ground truth the
+models learn from — could not be replayed, so there was no way to sanity-check
+a recording or compare "what I did" against "what the model generates" through
+the same safety stack.
+
+**Changed:**
+- `movement.replay` now accepts a second, mutually exclusive source:
+  `dataset` (label) + `episode` (index, negative from the end, or episode id).
+  The demonstration replays **verbatim** (`label`/`start`/`end` rejected).
+- Provenance gate: only episodes stamped with a `consentGrantId` can be
+  replayed, and that grant must still be active
+  (`FileMovementDatasetStore.isGrantActive`) — revoked-but-not-yet-purged data
+  is refused (`CONSENT_REQUIRED`).
+- Plausibility gate for demonstrations: `model` → that model's trained
+  profile; otherwise a **leave-one-out** profile fitted on the label's other
+  demonstrations (an outlier recording is caught by its siblings).
+  `skipPlausibility: true` is honoured *only* for stored demonstrations; model
+  sources reject it.
+- Summary gains `source` (`{kind:"model"}` / `{kind:"dataset", dataset,
+  episodeId, index, gate}`) and `plausibility.skipped`; `describeReplay`
+  renders `demonstration <label>#<i>`.
+- New `control-replay-dataset.test.ts` (7 tests): verbatim dry-run path
+  equality, index/negative/id addressing, model-profile gate, skip rules +
+  too-few-siblings error, param validation, revoked-grant refusal with zero
+  actuation, live audited replay.
+
+**Test results:** `npm run build` ✅. `npm test` ✅ **531/531** (74 files).
+Typecheck unchanged at 71 pre-existing errors (no new ones).
+
+**New idea (logged to ROADMAP):** **Demonstration-vs-model diff**
+(`movement.compare`): dry-run a stored demonstration and a model generation
+for the same start/end through the same stack, then report per-feature
+plausibility z-scores side by side plus DTW path distance — a per-label
+"how human is the model" report that also pinpoints which recordings are
+outliers worth deleting before retraining.
+
+---
+
 ## 2026-12-04 (run 43, local): `@` context references (hermes parity)
 
 **Audited:** `hermes-agent/agent/` for remaining small, self-contained gaps.

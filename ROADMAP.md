@@ -326,8 +326,14 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       of the same episode; compare the live audit trail to the dry-run
       `performed` list event by event, and trip a per-actuator breaker on
       divergence (dropped/reordered events) until an operator re-arms it.
-- [ ] `movement.replay` from a stored demonstration (`dataset` + episode
-      index, `skipPlausibility` allowed only for verbatim human recordings).
+- [x] `movement.replay` from a stored demonstration (run 44): `dataset` +
+      `episode` (index / negative / id), verbatim; active-grant provenance
+      required; gated by `model`'s profile or a leave-one-out profile;
+      `skipPlausibility` honoured only for stored demonstrations.
+- [ ] **Demonstration-vs-model diff** (`movement.compare`): dry-run a stored
+      demonstration and a generation for the same endpoints through the same
+      stack; report per-feature plausibility z-scores side by side + DTW path
+      distance, and rank outlier recordings worth deleting before retraining.
 - [ ] **Demonstration quota planner** (`movement.plan`): use dataset sizes and
       the last promotion record to report, per label, how many more
       demonstrations are needed for k-fold CV with at least N per fold, and
