@@ -6,6 +6,53 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-04 (run 43, local): `@` context references (hermes parity)
+
+**Audited:** `hermes-agent/agent/` for remaining small, self-contained gaps.
+bee-agent had no way for a user to attach files, folders, git diffs or URLs
+inline in a message. hermes does this with `context_references.py`.
+
+**Changed (additive):**
+- New `src/shared/context-references.ts`:
+  - `parseContextReferences` handles `@file:path[:a[-b]]` (with quoted
+    paths that contain spaces), `@folder:`, `@diff`, `@staged`, `@git:n` and
+    `@url:`. It ignores emails and path-embedded `@`, strips trailing
+    punctuation and unbalanced closers, and keeps the punctuation in the
+    message (hermes swallowed it).
+  - `expandContextReferences` removes the reference tokens and appends
+    `--- Context Warnings ---` and `--- Attached Context ---` sections.
+    Paths are confined to `allowedRoot` (default `cwd`), and symlinks are
+    resolved, so a symlink to `~/.ssh` is refused. Other refusals: the
+    credential home files/dirs, plus anything `FileSafetyPolicy` denies for
+    reads (project `.env*`, agent secret stores). Binary files get an
+    actionable path/MIME/size block instead of inline text. Folder listings
+    skip hidden and dependency dirs and are capped. The size limits match
+    hermes: warn past 25% of the context window, refuse past 50%.
+  - Additions over hermes:
+    - Secret redaction (`redactSecrets`, code-aware) of file, diff and URL
+      content, counted in `redactedSecrets`.
+    - `scanForThreats(…, "context")`: flagged content is wrapped in an
+      `<untrusted-content>` fence and listed in `flaggedReferences`.
+    - Duplicate references attach once.
+    - Code fences are longer than any backtick run in the content.
+    - Out-of-range line warnings.
+    - `@git:abc` gives a clear warning.
+    - Injectable `gitRunner` / `urlFetcher` / `estimateTokens`, so tests are
+      hermetic.
+- Exported from `src/index.ts`.
+- `src/shared/context-references.test.ts`: 19 tests.
+
+**Test results:** `typecheck:src` ✅, build ✅, `npm test` ✅ **524/524**
+(73 files). The full `tsc --noEmit` count is unchanged (71 errors, all in
+older test files; none in the new files).
+
+**New idea (logged to ROADMAP):** reference freshness pins. Record a hash of
+each attached file. On later turns, tell the model when a file it was shown
+has changed, and include a compact diff, so it does not reason over a stale
+copy. Also queued: CLI wiring and `@` tab-completion.
+
+---
+
 ## 2026-12-04 (run 42, local): `movement.replay` through the safe actuation stack
 
 **Audited:** the movement backlog. Run 41 put recording, training and

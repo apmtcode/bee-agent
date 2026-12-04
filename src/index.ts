@@ -840,6 +840,19 @@ export {
   type StreamingTableRealignerOptions,
 } from "./shared/markdown-tables.js";
 export {
+  estimateTokensRough,
+  expandContextReferences,
+  humanBytes,
+  parseContextReferences,
+  type ContextReference,
+  type ContextReferenceKind,
+  type ContextReferenceResult,
+  type ExpandContextReferencesOptions,
+  type GitRunResult,
+  type GitRunner,
+  type UrlFetcher,
+} from "./shared/context-references.js";
+export {
   DRY_RUN_ACTUATOR,
   MOVEMENT_CONTROL_METHODS,
   MovementControlError,

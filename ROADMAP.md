@@ -80,8 +80,27 @@ unchecked items are queued. Keep this richer than you found it each run.
       Run 25 ported `rate_limit_tracker.py`. Run 28 ported `think_scrubber.py`. Run 29 ported `prompt_caching.py`.
       Run 32 ported `subdirectory_hints.py` + `tools/threat_patterns.py`.
       Run 34 ported `message_sanitization.py`. Run 40 ported `markdown_tables.py`.
+      Run 43 ported `context_references.py`.
       Next small candidates: `title_generator.py`
       (196), `tool_result_classification.py`.
+- [x] **`@` context references** (`shared/context-references.ts`) — run 43.
+      Port of hermes `context_references.py`: `@file:path[:a-b]` (quoted
+      paths), `@folder:`, `@diff`, `@staged`, `@git:n`, `@url:`; workspace
+      confinement (symlink-aware), credential denylist + `FileSafetyPolicy`
+      read check, 25%/50% context soft/hard limits. Added: secret redaction
+      of attached content, injection scan with an `<untrusted-content>` fence,
+      dedupe, adaptive code fences, injectable git runner / URL fetcher.
+- [ ] Wire `expandContextReferences` into the CLI prompt path (and
+      `sessions.send` on the control plane): expand before the turn is
+      recorded, keep `originalMessage` in the transcript, show `warnings` to
+      the operator, and pass the model's context window as `contextLength`.
+- [ ] **`@` completion**: CLI tab-completion for `@file:` / `@folder:` from a
+      cached workspace file index (respecting .gitignore), so references are
+      typed correctly the first time.
+- [ ] **Reference freshness pins**: record sha256 + mtime of every attached
+      file in the run store; on later turns, if the file changed, tell the
+      model "`@file:x` changed since you saw it (lines a-b)" with a compact
+      diff, instead of letting it reason over a stale copy.
 - [x] **Markdown table realigner** (`shared/markdown-tables.ts`) — run 40.
       Port of hermes `markdown_tables.py`, plus a grapheme-aware
       `displayWidth` (no wcwidth dependency), fence awareness, escaped pipes,
