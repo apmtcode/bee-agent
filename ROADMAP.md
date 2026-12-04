@@ -292,9 +292,24 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       `chord` sub-episodes (idle-gap + drag-threshold + jitter filter), carries
       the active `window.focus` as context, drops unreleased presses, keeps
       modifier+pointer chords balanced; output trains `TemplateMovementModel`.
-- [ ] **Segment-aware recording sessions**: `movement.record.stop` should run
-      `segmentEpisode` and append each kind to its own dataset label via the
-      store, so "record 10 minutes of desk work" yields per-gesture datasets.
+- [x] **Segment-aware recording sessions** — run 39
+      (`movement/recording-session.ts`). `MovementRecordingManager.start`
+      checks consent before touching the source, then drains it through
+      `abortableInputSource` (a hung OS hook cannot block stop; its iterator
+      is closed). `stop` segments the recording, drops fragments below
+      `minSegmentEvents`, and appends one dataset per gesture
+      (`<label>/drag`, `<label>/click`, ...). The raw recording is kept only
+      with `keepRaw`. If consent is revoked mid-session, nothing is saved.
+      `stop` is idempotent, `stopAll` exists, and only one active session is
+      allowed per label.
+- [ ] Wire `MovementRecordingManager` into the control plane as
+      `movement.record.start/stop/status` RPCs (source = OS adapter, or
+      simulated in tests), and call `stopAll()` from `consent.revoke`.
+- [ ] **Live gesture-count heartbeat**: have the manager run an incremental
+      segmenter over the stream so `status()` reports gestures captured so
+      far ("12 drags, 30 clicks"). It can auto-stop once every requested
+      kind reaches a target count (`until: { drag: 20 }`), so the operator
+      records exactly enough demonstrations for promotion CV.
 - [ ] **Segment boundary confidence**: score each segment (e.g. velocity
       profile vs minimum-jerk fit, pause sharpness) and let training skip
       low-confidence fragments; expose `minConfidence` in `SegmentEpisodeOptions`.

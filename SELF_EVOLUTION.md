@@ -6,6 +6,56 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-03 (run 39, local): segment-aware movement recording sessions
+
+**Audited:** the movement pipeline from capture to training. Segmentation
+(run 13), the consent-gated store (runs 12 and 21), and promotion (runs 36
+and 38) all existed, but nothing connected a live input source to them.
+A long recording could only become one opaque episode, and the caller had
+to call `segmentEpisode` by hand. The ROADMAP item "segment-aware
+recording sessions" was the missing link.
+
+**Changed (additive):**
+- `src/movement/recording-session.ts`:
+  - `MovementRecordingManager`:
+    - `start` checks consent before it touches the source and fails fast
+      with `MovementConsentError`. It rejects empty labels and a second
+      active session on the same label.
+    - `status`/`list` report a live `eventsSeen` count.
+    - `stop` segments the recording, discards fragments, and appends
+      per-gesture datasets through the store. It is idempotent. `stopAll`
+      stops every active session.
+    - The summary reports per-kind counts, per-label appended counts,
+      dropped events, discarded fragments, and the append result.
+    - If the store's re-check fails (consent revoked mid-session), the
+      summary carries `error` and nothing is saved.
+    - The raw recording is kept only with `keepRaw` (data minimization).
+      `segment: false` stores the raw episode as-is.
+  - `abortableInputSource`: races each `next()` against an abort signal, so
+    a hung OS hook cannot block `stop`. It closes the underlying iterator
+    without waiting for it.
+- Barrel exports.
+
+**Test results:** `tsc -p tsconfig.src.json` ✅ (the new files are also clean
+under the full `tsc`). `npm run build` ✅. `npm test` ✅ **469/469** (69 files),
+7 of them new:
+- end-to-end desk work: 3 drags + 3 clicks → `desk/drag` and `desk/click`
+  datasets, then `trainAndPromoteMovementModel`
+- a never-ending live source is stopped and its iterator closed
+- consent revoked mid-session saves nothing
+- no-consent start leaves the source untouched
+- duplicate-label guard
+- fragment filtering with custom labels, and raw mode
+- abort before start
+
+**New idea (logged to ROADMAP):** a live gesture-count heartbeat. An
+incremental segmenter would let `status()` report gestures captured so far
+and auto-stop once each requested kind reaches a target
+(`until: { drag: 20 }`). The operator would then record exactly enough
+demonstrations for promotion cross-validation.
+
+---
+
 ## 2026-12-03 (run 38, local): per-label movement model promotion (mixture artifact)
 
 **Audited:** the run-36 promotion gate. It chose one model kind for *every*

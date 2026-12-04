@@ -646,6 +646,15 @@ export type {
   SegmentEpisodeOptions,
   SegmentEpisodeResult,
 } from "./movement/segment.js";
+export { MovementRecordingManager, abortableInputSource } from "./movement/recording-session.js";
+export type {
+  MovementRecordingManagerOptions,
+  MovementRecordingState,
+  MovementRecordingStatus,
+  MovementRecordingStore,
+  MovementRecordingSummary,
+  StartMovementRecordingOptions,
+} from "./movement/recording-session.js";
 export { RecordingActuator, replayEpisode } from "./movement/replay.js";
 export { SafeActuator } from "./movement/safe-actuator.js";
 export { GovernedActuator, GovernorViolationError } from "./movement/governor.js";
