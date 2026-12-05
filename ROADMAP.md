@@ -85,7 +85,7 @@ unchecked items are queued. Keep this richer than you found it each run.
       was already covered by `fileMutationResultLanded` in tool-guardrails).
       Next candidates: `context_compressor.py`, `insights.py`,
       `manual_compression_feedback.py`. Run 47 ported `tools/fuzzy_match.py`;
-      further `tools/` candidates: `patch_parser.py` (V4A patches),
+      further `tools/` candidates: `patch_parser.py` (V4A patches, DONE run 52),
       `url_safety.py` (SSRF guard, DONE run 50), `ansi_strip.py`.
 - [x] **Session auto-titling** (`shared/title-generator.ts`) — run 45.
       Injected completion, redacted snippets, aborting timeout, heuristic
@@ -126,6 +126,22 @@ unchecked items are queued. Keep this richer than you found it each run.
       `createSafeFetch`, which re-validates every redirect hop, strips
       credentials cross-origin, refuses https→http downgrades and caps hops.
       `createSafeUrlFetcher` caps the body size.
+- [x] **V4A multi-file patches** (`shared/v4a-patch.ts`) — run 52. Port of
+      hermes `tools/patch_parser.py` on the fuzzy chain. One pure hunk engine
+      for validation and apply (in-memory overlay so ops see earlier ops),
+      net per-path changes, commit with rollback, codex `*** Move to:` /
+      `*** End of File`, blank-context preservation, path confinement,
+      no-clobber Add, `checkWrite`/FileSafetyPolicy pre-check, hint windows
+      that disambiguate only when exactly one occurrence resolves, Node
+      adapter keeping CRLF + mode with atomic writes.
+- [ ] Expose `file.applyPatch` (V4A) as a control-plane RPC/tool next to
+      `file.edit`, sharing the `FileReadTracker` read-before-edit gate, and
+      advertise the format in the system prompt for codex-style models.
+- [ ] **Base-version rescue for stale hunks**: when a hunk fails against the
+      current file, retry it against `git show HEAD:<path>` (the version the
+      model most likely read); if it applies there, 3-way merge the result
+      onto the working copy (diff3 on lines) and report `rescued: "git-base"`
+      with any conflicts listed instead of failing the whole patch.
 - [ ] Wire `createSafeUrlFetcher` as the default `urlFetcher` for
       `expandContextReferences` (`@url:`) and any future `web.fetch` tool, with
       `onHop` → the audit log; surface `verdict.message` as the tool error.

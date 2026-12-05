@@ -6,6 +6,52 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-05 (run 52, local): V4A multi-file patches (hermes-agent `tools/patch_parser.py`)
+
+**Audited:** `hermes-agent/tools/patch_parser.py` and its 649-line test suite
+against `src/`. bee-agent could edit a single file (`file.edit`, run 49) but
+couldn't apply the `*** Begin Patch` multi-file format that codex/cline-style
+models emit. Run 51 was a movement run, so this one is a parity port.
+
+**Changed (additive):** new `src/shared/v4a-patch.ts` + 33 tests, exported
+from `src/index.ts`.
+- `parseV4APatch`: Update/Add/Delete/Move, `@@ hint @@`, tolerant markers
+  and missing Begin. Hunk-less updates are parse errors, as in hermes. New:
+  codex `*** Move to:` and `*** End of File`, CRLF patches, and blank lines
+  kept as blank context. Hermes dropped those blank lines, which broke the
+  search block.
+- `applyV4AHunks` is pure. It uses the fuzzy chain. Addition-only hunks
+  insert after a unique hint, and a missing or ambiguous hint fails closed.
+  When the whole-file search fails, the hint narrows it, but only if exactly
+  one hint occurrence yields a unique match. EOF hunks must match the tail.
+  Every hunk reports its strategy, line and whether the hint was used.
+- `planV4APatch` simulates the whole patch on a virtual overlay, so
+  validation runs the same code as apply. Hermes validated without the hint
+  fallback, and appended on a missing hint during apply after refusing it
+  during validation. Ops see each other's effects. The plan collapses to net
+  per-path changes and refuses path escapes, no-op moves, move onto an
+  existing file, and Add over an existing file (unless `allowOverwrite`). It
+  calls the `checkWrite` hook for every touched path before anything is
+  written.
+- `applyV4APatch`: parse → validate → commit. If a write fails, it rolls back
+  every file already written and reports `rolledBack`. It produces a
+  combined unified diff; moves are diffed against their source. `dryRun`
+  and `describeV4AResult` are included.
+- Adapters: `createMemoryV4AFileSystem`, and `createNodeV4AFileSystem(root,
+  { safety })`. The Node adapter presents CRLF files as LF and writes them
+  back as CRLF, keeps the file mode, writes atomically (temp + rename),
+  creates parent directories and enforces FileSafetyPolicy.
+
+**Test results:** `typecheck:src` ✅ (new files also clean under full `tsc`),
+`npm run build` ✅, `npm test` ✅ **706/706** (82 files).
+
+**New idea (logged to ROADMAP):** base-version rescue for stale hunks. When a
+hunk misses the current file, apply it to `git show HEAD:<path>` (what the
+model probably read), then 3-way merge onto the working copy. Report this as
+`rescued: "git-base"` rather than failing the whole patch.
+
+---
+
 ## 2026-12-05 (run 51, local): demonstration quota planner (`movement.plan`, `until: "auto"`)
 
 **Audited:** the movement backlog. Runs 49 and 50 were parity ports, so this
