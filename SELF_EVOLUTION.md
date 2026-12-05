@@ -6,6 +6,57 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-04 (run 48, local): live gesture-count heartbeat + `until` quota auto-stop
+
+**Audited:** the movement backlog (objective 2). Runs alternate between
+movement work and parity ports; run 47 was a parity port, so this run is a
+movement one. `MovementRecordingManager.status()` reported only raw
+`eventsSeen`. Until `stop`, an operator couldn't tell whether a session held
+3 drags or 30, so CV-ready datasets came down to guesswork.
+
+**Changed (additive):**
+- New `src/movement/gesture-counter.ts`. `IncrementalGestureCounter` runs
+  the same `segmentEpisode` used at stop time, so live and final counts
+  agree. It buffers only since the last *safe cut* (gap > `idleGapMs`, no
+  button pressed, no key held; focus changes clear pressed buttons, mirroring
+  the segmenter). At such a cut every segmenter run has ended, so the prefix
+  is segmented once, committed, and dropped, which keeps the work linear.
+  `snapshot()` reports the tail gesture as `pending`, not counted, and
+  `final()` includes it. Also `quotaMet`, `quotaRemaining`, and
+  `describeGestureCounts` ("30 clicks, 12 drags, 1 typing burst").
+- `recordEpisode` got an `onEvent` hook. It fires on post-privacy-filter
+  events, so redacted or sensitive-app keys never reach the counter.
+- `MovementRecordingManager`: `status()`/`list()` now include `gestures`,
+  `pendingGesture` and `quota { target, remaining, met }`. A new
+  `until: { drag: 20 }` option auto-stops the session. The check runs at
+  each safe cut (exact) and every 64 events (for streams with no pauses).
+  The session ends with `state: "finished"` and `stopReason: "quota"`, and
+  the summary carries `stopReason`.
+- `movement.record.start` accepts `until`. It rejects unknown kinds,
+  non-integer or non-positive counts, empty quotas, and `until` combined with
+  `segment: false`.
+- Exported from `src/index.ts`.
+
+**Tests:** `gesture-counter.test.ts` (7 tests). These include a property
+test showing incremental final counts equal batch segmentation over 40
+random activity streams: drags, clicks, moves, scrolls, typing, Shift-chords,
+focus changes, and presses interrupted by focus. They also cover option
+parity, a bounded buffer, pending versus sealed gestures, and held keys
+blocking seals. There are 4 new recording-session tests (live counts, quota
+auto-stop on a never-ending source, remaining quota, unsegmented sessions)
+and new RPC assertions for `until` validation and `gestures` in status.
+
+**Test results:** `npm run build` ✅. `npm test` ✅ **593/593** (78 files).
+No new typecheck errors in the touched files.
+
+**New idea (logged to ROADMAP):** **quota-aware recording prompts**: a
+periodic heartbeat ("7/20 drags, 13 to go") plus a stall detector that
+notices when a quota kind stops arriving while other kinds continue ("you're
+clicking, not dragging"). Also `until: "auto"`, which derives the quota from
+the last promotion record's fold layout.
+
+---
+
 ## 2026-12-04 (run 47, local): fuzzy edit matching (hermes `fuzzy_match.py`)
 
 **Audited:** `hermes-agent/tools/` against `src/`. bee-agent had no edit

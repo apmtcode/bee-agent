@@ -25,6 +25,8 @@ import {
   type MovementRecordingSummary,
 } from "./recording-session.js";
 import type { InputEventSource } from "./source.js";
+import type { MovementSegmentKind } from "./segment.js";
+import type { GestureQuota } from "./gesture-counter.js";
 import { MovementConsentError, type FileMovementDatasetStore, type MovementPurgeResult } from "./store.js";
 
 /**
@@ -99,6 +101,41 @@ export type MovementReplaySummary = {
 };
 
 const MAX_REPORTED_EVENTS = 2000;
+
+const GESTURE_KINDS: ReadonlySet<string> = new Set<MovementSegmentKind>([
+  "drag",
+  "click",
+  "move-to",
+  "move",
+  "scroll",
+  "typing",
+  "chord",
+]);
+
+/** Validate an `until` gesture quota: `{ drag: 20, click: 10 }` with known kinds and positive integers. */
+function parseGestureQuota(value: unknown): GestureQuota | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new MovementControlError("INVALID_REQUEST", "until must be an object of gesture kind → count");
+  }
+  const quota: GestureQuota = {};
+  for (const [kind, n] of Object.entries(value as Record<string, unknown>)) {
+    if (!GESTURE_KINDS.has(kind)) {
+      throw new MovementControlError(
+        "INVALID_REQUEST",
+        `until: unknown gesture kind "${kind}" (expected one of ${[...GESTURE_KINDS].join(", ")})`,
+      );
+    }
+    if (typeof n !== "number" || !Number.isInteger(n) || n <= 0) {
+      throw new MovementControlError("INVALID_REQUEST", `until.${kind} must be a positive integer`);
+    }
+    quota[kind as MovementSegmentKind] = n;
+  }
+  if (Object.keys(quota).length === 0) {
+    throw new MovementControlError("INVALID_REQUEST", "until must name at least one gesture kind");
+  }
+  return quota;
+}
 
 export class MovementControlError extends Error {
   constructor(
@@ -244,6 +281,11 @@ export class MovementControlService {
           : `unknown movement source: ${sourceName} (available: ${names.join(", ")})`,
       );
     }
+    const segment = optionalBoolean(params, "segment");
+    const until = parseGestureQuota(params?.until);
+    if (until && segment === false) {
+      throw new MovementControlError("INVALID_REQUEST", "until requires segmentation (segment must not be false)");
+    }
     try {
       return await this.manager.start({
         label,
@@ -253,7 +295,8 @@ export class MovementControlService {
         redactKeys: optionalBoolean(params, "redactKeys"),
         keepRaw: optionalBoolean(params, "keepRaw"),
         minSegmentEvents: optionalPositive(params, "minSegmentEvents"),
-        ...(optionalBoolean(params, "segment") === false ? { segment: false as const } : {}),
+        ...(until ? { until } : {}),
+        ...(segment === false ? { segment: false as const } : {}),
       });
     } catch (error) {
       if (error instanceof MovementConsentError) throw error;

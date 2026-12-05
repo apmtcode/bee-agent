@@ -40,6 +40,8 @@ export class SimulatedInputEventSource implements InputEventSource {
 }
 
 export type RecordEpisodeOptions = {
+  /** Called with each event as it is kept (after privacy filtering, rebased time), in arrival order. */
+  onEvent?: (event: MovementEvent) => void;
   id: string;
   label: string;
   /** Stop after this many ms of episode time. */
@@ -84,6 +86,7 @@ export async function recordEpisode(
       event.key = "•";
     }
     collected.push(event);
+    options.onEvent?.(event);
   }
 
   const events = collected

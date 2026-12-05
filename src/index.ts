@@ -655,6 +655,18 @@ export type {
   MovementRecordingSummary,
   StartMovementRecordingOptions,
 } from "./movement/recording-session.js";
+export {
+  IncrementalGestureCounter,
+  describeGestureCounts,
+  quotaMet,
+  quotaRemaining,
+} from "./movement/gesture-counter.js";
+export type {
+  GestureCounterOptions,
+  GestureCounts,
+  GestureQuota,
+  GestureSnapshot,
+} from "./movement/gesture-counter.js";
 export { RecordingActuator, replayEpisode } from "./movement/replay.js";
 export { SafeActuator } from "./movement/safe-actuator.js";
 export { GovernedActuator, GovernorViolationError } from "./movement/governor.js";

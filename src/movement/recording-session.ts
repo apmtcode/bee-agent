@@ -1,4 +1,11 @@
 import type { MovementEpisode } from "./events.js";
+import {
+  IncrementalGestureCounter,
+  quotaMet,
+  quotaRemaining,
+  type GestureCounts,
+  type GestureQuota,
+} from "./gesture-counter.js";
 import { segmentEpisode, type MovementSegmentKind, type SegmentEpisodeOptions } from "./segment.js";
 import { recordEpisode, type InputEventSource, type RawInputEvent, type RecordEpisodeOptions } from "./source.js";
 import type { AppendEpisodesResult, FileMovementDatasetStore } from "./store.js";
@@ -26,6 +33,13 @@ export type StartMovementRecordingOptions = {
   keepRaw?: boolean;
   /** Segments with fewer events than this are discarded as fragments. Default 2. */
   minSegmentEvents?: number;
+  /**
+   * Auto-stop once every listed gesture kind reaches its count, e.g.
+   * `{ drag: 20 }`. Checked when a pause seals completed gestures. The session
+   * ends in state "finished" with `stopReason: "quota"`; call `stop` to persist.
+   * Requires segmentation (ignored with `segment: false`).
+   */
+  until?: GestureQuota;
 };
 
 export type MovementRecordingState = "recording" | "finished" | "stopped" | "failed";
@@ -39,6 +53,14 @@ export type MovementRecordingStatus = {
   sourceKind: InputEventSource["kind"];
   /** Raw events observed so far (before privacy filtering). */
   eventsSeen: number;
+  /** Live per-kind count of completed gestures (absent with `segment: false`). */
+  gestures?: GestureCounts;
+  /** Kind of the gesture currently in progress, if any. */
+  pendingGesture?: string;
+  /** The `until` quota and how many gestures of each kind are still missing. */
+  quota?: { target: GestureQuota; remaining: GestureCounts; met: boolean };
+  /** Why the session ended on its own: the quota was reached. */
+  stopReason?: "quota";
   error?: string;
 };
 
@@ -51,6 +73,8 @@ export type MovementRecordingSummary = {
   segments: number;
   /** Segment count per gesture kind. */
   counts: Partial<Record<MovementSegmentKind, number>>;
+  /** Set when the session ended on its own because the `until` quota was met. */
+  stopReason?: "quota";
   /** Appended episode count per dataset label. */
   perLabel: Record<string, number>;
   droppedEvents: number;
@@ -68,6 +92,7 @@ export type MovementRecordingManagerOptions = {
 
 type Session = {
   status: MovementRecordingStatus;
+  counter?: IncrementalGestureCounter;
   options: StartMovementRecordingOptions;
   abort: AbortController;
   done: Promise<MovementEpisode>;
@@ -108,6 +133,12 @@ export function abortableInputSource(
   };
 }
 
+const QUOTA_CHECK_EVERY = 64;
+
+function quotaHasTargets(quota: GestureQuota): boolean {
+  return Object.values(quota).some((n) => typeof n === "number" && n > 0);
+}
+
 export class MovementRecordingManager {
   private readonly sessions = new Map<string, Session>();
   private readonly now: () => Date;
@@ -141,6 +172,26 @@ export class MovementRecordingManager {
     const source = abortableInputSource(options.source, abort.signal, () => {
       status.eventsSeen += 1;
     });
+    const counter =
+      options.segment === false
+        ? undefined
+        : new IncrementalGestureCounter({ ...(options.segment ?? {}), minSegmentEvents: options.minSegmentEvents });
+    const until = counter && options.until && quotaHasTargets(options.until) ? options.until : undefined;
+    let sinceCheck = 0;
+    const onEvent = counter
+      ? (event: Parameters<IncrementalGestureCounter["push"]>[0]) => {
+          const sealed = counter.push(event);
+          sinceCheck += 1;
+          // Exact at safe cuts; also re-check periodically for pause-free streams.
+          if (until && status.state === "recording" && (sealed || sinceCheck >= QUOTA_CHECK_EVERY)) {
+            sinceCheck = 0;
+            if (quotaMet(counter.snapshot().counts, until)) {
+              status.stopReason = "quota";
+              abort.abort();
+            }
+          }
+        }
+      : undefined;
     const done = recordEpisode(source, {
       id,
       label,
@@ -149,8 +200,9 @@ export class MovementRecordingManager {
       redactKeys: options.redactKeys,
       isSensitiveApp: options.isSensitiveApp,
       now: this.now,
+      onEvent,
     });
-    const session: Session = { status, options: { ...options, label }, abort, done };
+    const session: Session = { status, counter, options: { ...options, label }, abort, done };
     done.then(
       () => {
         if (status.state === "recording") status.state = "finished";
@@ -161,16 +213,31 @@ export class MovementRecordingManager {
       },
     );
     this.sessions.set(id, session);
-    return { ...status };
+    return this.view(session);
   }
 
   status(id: string): MovementRecordingStatus | undefined {
     const session = this.sessions.get(id);
-    return session ? { ...session.status } : undefined;
+    return session ? this.view(session) : undefined;
   }
 
   list(): MovementRecordingStatus[] {
-    return [...this.sessions.values()].map((s) => ({ ...s.status }));
+    return [...this.sessions.values()].map((s) => this.view(s));
+  }
+
+  private view(session: Session): MovementRecordingStatus {
+    const status: MovementRecordingStatus = { ...session.status };
+    if (!session.counter) return status;
+    const snap = session.counter.snapshot();
+    // Once the stream has ended the tail gesture is complete too.
+    const counts = status.state === "recording" ? snap.counts : session.counter.final();
+    status.gestures = counts;
+    if (status.state === "recording" && snap.pending) status.pendingGesture = snap.pending;
+    const target = session.options.until;
+    if (target && quotaHasTargets(target)) {
+      status.quota = { target: { ...target }, remaining: quotaRemaining(counts, target), met: quotaMet(counts, target) };
+    }
+    return status;
   }
 
   private active(): MovementRecordingStatus[] {
@@ -257,6 +324,7 @@ export class MovementRecordingManager {
       perLabel: {},
       droppedEvents,
       fragmentsDiscarded,
+      ...(status.stopReason ? { stopReason: status.stopReason } : {}),
     };
     if (segments.length === 0) return summary;
     if (opts.persist === false) {

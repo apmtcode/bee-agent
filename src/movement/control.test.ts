@@ -125,6 +125,18 @@ describe("movement control plane", () => {
     await expect(
       server.handle({ method: "movement.record.start", params: { label: "desk", maxEvents: -1 } }),
     ).resolves.toMatchObject({ ok: false, error: { message: "maxEvents must be > 0" } });
+    await expect(
+      server.handle({ method: "movement.record.start", params: { label: "desk", until: { swipe: 3 } } }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "INVALID_REQUEST", message: expect.stringMatching(/unknown gesture kind "swipe"/) } });
+    await expect(
+      server.handle({ method: "movement.record.start", params: { label: "desk", until: { drag: 1.5 } } }),
+    ).resolves.toMatchObject({ ok: false, error: { message: "until.drag must be a positive integer" } });
+    await expect(
+      server.handle({ method: "movement.record.start", params: { label: "desk", until: {} } }),
+    ).resolves.toMatchObject({ ok: false, error: { message: "until must name at least one gesture kind" } });
+    await expect(
+      server.handle({ method: "movement.record.start", params: { label: "desk", until: { drag: 2 }, segment: false } }),
+    ).resolves.toMatchObject({ ok: false, error: { message: "until requires segmentation (segment must not be false)" } });
     await expect(server.handle({ method: "movement.record.stop", params: { id: "rec-404" } })).resolves.toMatchObject({
       ok: false,
       error: { code: "NOT_FOUND" },
@@ -141,6 +153,10 @@ describe("movement control plane", () => {
       result: { state: "finished" },
     });
 
+    await expect(server.handle({ method: "movement.record.status", params: { id: "rec-1" } })).resolves.toMatchObject({
+      ok: true,
+      result: { gestures: { drag: 8 } },
+    });
     const stopped = await server.handle({ method: "movement.record.stop", params: { id: "rec-1" } });
     expect(stopped).toMatchObject({ ok: true, result: { counts: { drag: 8 }, perLabel: { "desk/drag": 8 } } });
 

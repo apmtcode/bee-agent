@@ -402,11 +402,22 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
 - [x] `MovementRecordingManager` wired into the control plane (run 41). Revoke
       uses the new `discard(id)`, not `stopAll()`, so a recording under a
       revoked grant is never re-stamped under another grant that is still active.
-- [ ] **Live gesture-count heartbeat**: have the manager run an incremental
-      segmenter over the stream so `status()` reports gestures captured so
-      far ("12 drags, 30 clicks"). It can auto-stop once every requested
-      kind reaches a target count (`until: { drag: 20 }`), so the operator
-      records exactly enough demonstrations for promotion CV.
+- [x] **Live gesture-count heartbeat** (run 48, `movement/gesture-counter.ts`):
+      `IncrementalGestureCounter` feeds the stop-time `segmentEpisode`, but
+      buffers events only since the last *safe cut*: an idle gap with no
+      button pressed and no key held. It is linear, and its final counts
+      equal the batch path's (property test over 40 random seeds).
+      `status()` returns `gestures`, `pendingGesture` and
+      `quota { target, remaining, met }`. `until: { drag: 20 }` auto-stops
+      (`stopReason: "quota"`). It is validated in `movement.record.start`.
+- [ ] **Quota-aware recording prompts**: a CLI/notification heartbeat
+      (`describeGestureCounts`) every N seconds while recording ("7/20 drags,
+      13 to go"). When a quota kind stalls (no new gesture of that kind for
+      60 s while other kinds keep arriving), it nudges the operator ("you're
+      clicking, not dragging"). This catches mislabeled sessions early.
+- [ ] **Quota from the promotion record**: `movement.record.start { until: "auto" }`
+      derives the quota from the label's last promotion record (folds ×
+      min-per-fold − current episodes). It pairs with the demonstration quota planner.
 - [ ] **Segment boundary confidence**: score each segment (e.g. velocity
       profile vs minimum-jerk fit, pause sharpness) and let training skip
       low-confidence fragments; expose `minConfidence` in `SegmentEpisodeOptions`.

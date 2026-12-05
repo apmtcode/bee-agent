@@ -183,4 +183,61 @@ describe("MovementRecordingManager", () => {
     for await (const event of wrapped.events()) seen.push(event);
     expect(seen).toEqual([]);
   });
+
+  it("reports live gesture counts while recording", async () => {
+    await consent.create({ tier: "app", purpose: "live counts" });
+    await manager.start({ label: "live", source: new LiveSource(deskWork()) });
+    await flush();
+    const status = manager.status("rec-1")!;
+    expect(status.state).toBe("recording");
+    // Last click is still the in-progress tail until the stream ends.
+    expect(status.gestures).toEqual({ drag: 3, click: 2 });
+    expect(status.pendingGesture).toBe("click");
+    const summary = await manager.stop("rec-1");
+    expect(summary.counts).toEqual({ drag: 3, click: 3 });
+    // After stop the live view agrees with the persisted summary.
+    expect(manager.status("rec-1")!.gestures).toEqual(summary.counts);
+    expect(manager.status("rec-1")!.pendingGesture).toBeUndefined();
+  });
+
+  it("auto-stops once the until quota is met and persists on stop", async () => {
+    await consent.create({ tier: "app", purpose: "quota" });
+    // A never-ending live source: only the quota can end it.
+    const source = new LiveSource([...deskWork(), ...deskWork().map((e) => ({ ...e, t: e.t + 20_000 }))]);
+    await manager.start({ label: "q", source, until: { drag: 2 } });
+    await flush();
+    const status = manager.status("rec-1")!;
+    expect(status.state).toBe("finished");
+    expect(status.stopReason).toBe("quota");
+    expect(status.quota).toMatchObject({ target: { drag: 2 }, remaining: {}, met: true });
+    expect(source.returned).toBe(true);
+    // Stopped at the pause after the 2nd drag, long before the 6 drags in the script.
+    expect(status.eventsSeen).toBeLessThan(deskWork().length);
+
+    const summary = await manager.stop("rec-1");
+    expect(summary.stopReason).toBe("quota");
+    expect(summary.counts.drag).toBe(2);
+    expect(summary.perLabel["q/drag"]).toBe(2);
+  });
+
+  it("reports remaining quota while still short", async () => {
+    await consent.create({ tier: "app", purpose: "quota" });
+    await manager.start({ label: "s", source: new LiveSource(deskWork()), until: { drag: 10, click: 1 } });
+    await flush();
+    const status = manager.status("rec-1")!;
+    expect(status.state).toBe("recording");
+    expect(status.quota).toMatchObject({ remaining: { drag: 7 }, met: false });
+    await manager.stop("rec-1");
+  });
+
+  it("omits gesture counts for unsegmented recordings", async () => {
+    await consent.create({ tier: "app", purpose: "raw" });
+    await manager.start({ label: "raw", source: new LiveSource(deskWork()), segment: false, until: { drag: 1 } });
+    await flush();
+    const status = manager.status("rec-1")!;
+    expect(status.state).toBe("recording");
+    expect(status.gestures).toBeUndefined();
+    expect(status.quota).toBeUndefined();
+    await manager.stop("rec-1");
+  });
 });
