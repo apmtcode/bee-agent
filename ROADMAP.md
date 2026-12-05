@@ -84,7 +84,9 @@ unchecked items are queued. Keep this richer than you found it each run.
       Run 45 ported `title_generator.py` (`tool_result_classification.py`
       was already covered by `fileMutationResultLanded` in tool-guardrails).
       Next candidates: `context_compressor.py`, `insights.py`,
-      `manual_compression_feedback.py`.
+      `manual_compression_feedback.py`. Run 47 ported `tools/fuzzy_match.py`;
+      further `tools/` candidates: `patch_parser.py` (V4A patches),
+      `url_safety.py` (SSRF guard), `ansi_strip.py`.
 - [x] **Session auto-titling** (`shared/title-generator.ts`) — run 45.
       Injected completion, redacted snippets, aborting timeout, heuristic
       fallback, compare-and-set so user titles always win.
@@ -96,6 +98,25 @@ unchecked items are queued. Keep this richer than you found it each run.
       after compaction or every N turns, re-title from the summary and replace
       only non-user titles when word overlap with the old title falls below a
       threshold; upgrade heuristic titles once the aux model recovers.
+- [x] **Fuzzy edit matching** (`shared/fuzzy-match.ts`) — run 47. Port of
+      hermes `tools/fuzzy_match.py`: 9-strategy chain (exact → line-trimmed →
+      whitespace → indentation → escapes → trimmed boundary → unicode →
+      block anchor → context-aware), ambiguity refusal, escape-drift guard,
+      conditional `\t`/`\r` unescape, re-indent onto the file's base indent,
+      "did you mean?" hints; `similarityRatio` = difflib ratio. Added:
+      `maxStrategy` cap, per-match line ranges, whitespace spans that don't
+      swallow trailing whitespace, atomic `applyFuzzyEdits` (MultiEdit).
+- [ ] **`file.edit` / `file.multiEdit` tool** on top of `applyFuzzyEdits`:
+      read → `FileSafetyPolicy` write check → edit → atomic write; return the
+      strategy + line ranges + a unified diff; append `formatNoMatchHint` on
+      not-found; default `maxStrategy: "unicode_normalized"` for unattended
+      runs, full chain when an operator is watching.
+- [ ] **Edit-strategy ledger**: record (model, strategy, file) for every
+      fuzzy edit and whether the next test/typecheck run passed. If a
+      model's similarity-strategy edits (`block_anchor`/`context_aware`)
+      correlate with failures, auto-tighten its `maxStrategy`; surface the
+      per-model fuzziness profile in `sessions.status` — turns a silent
+      safety net into a measurable model-quality signal.
 - [x] **`@` context references** (`shared/context-references.ts`) — run 43.
       Port of hermes `context_references.py`: `@file:path[:a-b]` (quoted
       paths), `@folder:`, `@diff`, `@staged`, `@git:n`, `@url:`; workspace

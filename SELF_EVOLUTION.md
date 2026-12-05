@@ -6,6 +6,45 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-04 (run 47, local): fuzzy edit matching (hermes `fuzzy_match.py`)
+
+**Audited:** `hermes-agent/tools/` against `src/`. bee-agent had no edit
+primitive at all, and nothing in it could absorb the usual ways an LLM's
+`oldString` drifts from the file on disk (indentation, collapsed whitespace,
+smart quotes, literal `\n`, trimmed boundaries). Without that, every future
+file-edit tool would fail on the first indentation mismatch.
+
+**Changed (additive):**
+- New `src/shared/fuzzy-match.ts`:
+  - `fuzzyFindAndReplace(content, old, new, { replaceAll, maxStrategy })`:
+    the 9-strategy chain, refuses ambiguous matches, has the escape-drift
+    guard (`\'`/`\"` that the matched region doesn't contain), converts
+    `\t`/`\r` literals only when the region has real tabs/CRs, and re-indents
+    non-exact replacements onto the file's base indent. Returns a
+    discriminated result with `errorKind` and per-match `startLine`/`endLine`.
+  - `similarityRatio`: a Ratcliff/Obershelp port, checked against Python
+    difflib (0.75 / 0.25 / 0.86567…). Length upper-bound pruning and early
+    exit in `context_aware`.
+  - Fix vs upstream: whitespace-normalized spans used to absorb trailing
+    whitespace after the match. A precise orig↔norm map now replaces the
+    best-effort mapper.
+  - Additions: a `maxStrategy` cap (for example, no similarity strategies in
+    unattended runs) and `applyFuzzyEdits`, which applies an ordered edit
+    list atomically and reports `failedIndex`. Also `findClosestLines` /
+    `formatNoMatchHint` (fires only for `not_found`).
+- Exported from `src/index.ts`. New `fuzzy-match.test.ts` (20 tests).
+
+**Test results:** `npm run build` ✅. `npm test` ✅ **582/582** (77 files).
+Typecheck unchanged at 71 pre-existing errors (none in new code).
+
+**New idea (logged to ROADMAP):** an **edit-strategy ledger** that records
+which strategy each edit needed per model and whether the next test run
+passed. A model whose similarity-based edits correlate with failures gets its
+`maxStrategy` tightened automatically, so the fuzzy fallback also measures
+model quality.
+
+---
+
 ## 2026-12-04 (run 46, local): `movement.compare` — demonstration hygiene + model diff
 
 **Audited:** the movement backlog after runs 41–44 (control plane, replay,

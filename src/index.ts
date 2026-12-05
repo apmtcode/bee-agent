@@ -873,6 +873,27 @@ export {
   type TitleSource,
 } from "./shared/title-generator.js";
 export {
+  applyFuzzyEdits,
+  detectEscapeDrift,
+  findClosestLines,
+  formatNoMatchHint,
+  fuzzyFind,
+  fuzzyFindAndReplace,
+  reindentReplacement,
+  similarityRatio,
+  unicodeNormalize,
+  FUZZY_STRATEGIES,
+  SIMILARITY_STRATEGIES,
+  UNICODE_MAP,
+  type FuzzyEdit,
+  type FuzzyEditsResult,
+  type FuzzyMatchSpan,
+  type FuzzyReplaceErrorKind,
+  type FuzzyReplaceOptions,
+  type FuzzyReplaceResult,
+  type FuzzyStrategy,
+} from "./shared/fuzzy-match.js";
+export {
   DRY_RUN_ACTUATOR,
   MOVEMENT_CONTROL_METHODS,
   MovementControlError,
