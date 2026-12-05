@@ -86,7 +86,7 @@ unchecked items are queued. Keep this richer than you found it each run.
       Next candidates: `context_compressor.py`, `insights.py`,
       `manual_compression_feedback.py`. Run 47 ported `tools/fuzzy_match.py`;
       further `tools/` candidates: `patch_parser.py` (V4A patches),
-      `url_safety.py` (SSRF guard), `ansi_strip.py`.
+      `url_safety.py` (SSRF guard, DONE run 50), `ansi_strip.py`.
 - [x] **Session auto-titling** (`shared/title-generator.ts`) — run 45.
       Injected completion, redacted snippets, aborting timeout, heuristic
       fallback, compare-and-set so user titles always win.
@@ -116,6 +116,24 @@ unchecked items are queued. Keep this richer than you found it each run.
       write preserving mode, BOM, UTF-16LE and CRLF; `dryRun`; default
       `maxStrategy: "unicode_normalized"`. New `shared/unified-diff.ts`
       (Myers O(ND), git-style hunks) returns the diff.
+- [x] **SSRF guard** (`shared/url-safety.ts`) — run 50. Port of hermes
+      `tools/url_safety.py`: http(s)-only, fail-closed DNS, every answer
+      checked, metadata/link-local floor that `allowPrivate`
+      (`BEE_ALLOW_PRIVATE_URLS`) cannot lift, exact-match https trusted hosts,
+      scope-id stripping, IPv4-mapped judged by embedded v4. Added: structured
+      verdicts, injectable resolver, NAT64/6to4 embedded-v4 checks (a Python
+      `ipaddress` bypass), IPv6 outside 2000::/3 blocked wholesale, and
+      `createSafeFetch`, which re-validates every redirect hop, strips
+      credentials cross-origin, refuses https→http downgrades and caps hops.
+      `createSafeUrlFetcher` caps the body size.
+- [ ] Wire `createSafeUrlFetcher` as the default `urlFetcher` for
+      `expandContextReferences` (`@url:`) and any future `web.fetch` tool, with
+      `onHop` → the audit log; surface `verdict.message` as the tool error.
+- [ ] **Connection-pinned fetch (closes DNS rebinding)**: resolve once in
+      `checkUrlSafety`, then connect to the *verified* address using an undici
+      `Agent` with a custom `connect.lookup` that returns only the
+      pre-validated IPs (SNI/Host stay the original hostname). This removes the
+      TOCTOU window the reference documents as unfixable at pre-flight level.
 - [ ] Expose `file.read` / `file.edit` as control-plane RPCs + orchestrator
       tools (one shared `FileReadTracker` per session); render `diff` in the
       CLI and gate fuzzy (`fuzzy: true`) edits behind approval in plan mode.

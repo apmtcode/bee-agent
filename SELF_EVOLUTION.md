@@ -6,6 +6,49 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-05 (run 50, local): SSRF guard (hermes-agent `tools/url_safety.py`)
+
+**Audited:** `hermes-agent/tools/url_safety.py` and its test suite against
+`src/`. bee-agent had no private-address guard anywhere, but
+`context-references` already accepts `@url:` references through an injected
+fetcher. Run 49 was a parity port and run 48 a movement run. This one closes
+a safety gap before any URL tool gets wired in.
+
+**Changed (additive):** new `src/shared/url-safety.ts` + 56 tests, exported
+from `src/index.ts`.
+- `checkUrlSafety(url, opts)` → `{ safe, reason, message, hostname,
+  addresses, blockedAddress, privateAllowed }`. Allows only http(s). Fails
+  closed on DNS failure, empty answers, unparseable addresses and exceptions.
+  Checks every resolved address. The metadata floor (169.254/16,
+  100.100.100.200, fd00:ec2::254, fe80::/10, metadata.google.internal / .goog)
+  holds even with `allowPrivate` / `BEE_ALLOW_PRIVATE_URLS`. Trusted private
+  hosts need an exact https match. WHATWG URL canonicalization defeats
+  `2130706433` / `0x7f.1` / `127.1` host tricks.
+- Pure BigInt CIDR classifier (`isBlockedIp`, `isAlwaysBlockedIp`,
+  `parseIpAddress`). It judges IPv4-mapped, **NAT64 and 6to4** by their
+  embedded IPv4. Python treats `64:ff9b::7f00:1` as global, so this closes a
+  bypass the reference has. IPv6 outside 2000::/3 is blocked wholesale.
+- `normalizeUrlForRequest` (IDNA host, quote path/query/fragment, preserve
+  escapes) matches the reference's expected outputs.
+- `createSafeFetch` uses `redirect: "manual"` and re-checks every hop.
+  Credentials are stripped cross-origin, 303 and non-GET 301/302 become a
+  bodyless GET, https→http is refused, hops are capped, and `onHop` is
+  available for auditing. `createSafeUrlFetcher` is a byte-capped text fetcher
+  shaped as a context-references `UrlFetcher`.
+- A bug caught by the tests: one `Headers` object was shared across hops and
+  later mutated. Each hop now gets its own copy.
+
+**Test results:** `typecheck:src` ✅, `npm run build` ✅, `npm test` ✅
+**664/664** (80 files). The new test file typechecks clean under the full
+`tsc`.
+
+**New idea (logged to ROADMAP):** a connection-pinned fetch. Reuse the
+addresses `checkUrlSafety` already verified, through an undici `Agent` whose
+`connect.lookup` returns only those IPs. That closes DNS-rebinding TOCTOU,
+which hermes documents as unfixable at the pre-flight level.
+
+---
+
 ## 2026-12-05 (run 49, local): `file.edit` / `file.multiEdit` (claude-code `FileEditTool`)
 
 **Audited:** `claude-code/src/tools/FileEditTool/` against `src/`. Run 47
