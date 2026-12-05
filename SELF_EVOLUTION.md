@@ -6,6 +6,65 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-05 (run 49, local): `file.edit` / `file.multiEdit` (claude-code `FileEditTool`)
+
+**Audited:** `claude-code/src/tools/FileEditTool/` against `src/`. Run 47
+ported the fuzzy matcher, but bee-agent still had no way to apply it to a
+file. It had no read-before-edit rule, no staleness check, no atomic write
+and no diff, so the matcher could not be used as a tool. Run 48 was a
+movement run, so this run is a parity port.
+
+**Changed (additive):**
+- New `src/shared/unified-diff.ts`: Myers O(ND) line diff with common
+  prefix/suffix trimming (`diffLines`) and git-style `unifiedDiff` (context
+  merging, `-0,0` creation hunks, additions/deletions counts).
+- New `src/shared/file-edit.ts`:
+  - `FileReadTracker` records the sha256 of what the model read, and whether
+    the read was partial.
+  - `FileEditor.edit({ path, edits, maxStrategy, allowSoft, dryRun })` runs
+    in this order: `FileSafetyPolicy` read+write check → notebook, binary
+    (NUL), size and directory guards → read-before-edit and content-hash
+    staleness → ordered fuzzy edits, all-or-nothing, with a "did you mean"
+    hint computed against the content the failing edit saw → atomic
+    same-directory temp write + rename that preserves mode, BOM, UTF-16LE
+    and CRLF. The staleness check is repeated just before the rename. After
+    the write, the tracker records the new content so chained edits don't
+    need a re-read.
+  - An empty `oldString` creates a missing file (and its parent dirs) or
+    fills an empty one, and refuses to clobber a non-empty file. A missing
+    file gets a same-stem sibling suggestion.
+  - The default `maxStrategy` is `unicode_normalized`, so unattended runs
+    never use similarity matching unless the caller opts in.
+  - `describeFileEdit` gives a model-facing summary with line ranges and a
+    fuzzy-match warning.
+- Unlike claude-code, which uses mtime with a content fallback, staleness
+  here is judged by content hash. A touch or sync that leaves the bytes
+  unchanged never blocks an edit, and a rewrite with the same mtime is
+  still caught.
+- Exported from `src/index.ts`.
+
+**Tests:** `file-edit.test.ts` (15 tests). Diff: an exact hunk rendering,
+multi-hunk and creation cases, and a 50-case random property test checking
+that the script reconstructs both sides and is LCS-minimal. Encoding:
+round-trip tests for CRLF, UTF-8 BOM and UTF-16LE. Editor: exact edit with
+mode preserved and no temp files left, indentation drift under CRLF,
+multi-edit atomicity with hints, ambiguity vs `replaceAll`, the default
+fuzziness cap vs `context_aware`, create vs clobber, sibling suggestion,
+read-before-edit, partial read, stale, chained edits, dry-run, and the
+denied (`~/.ssh/config`), notebook, binary, too-large, directory and
+no-edits refusals.
+
+**Test results:** `npm run build` ✅. `npm test` ✅ **608/608** (79 files).
+No typecheck errors in the new files.
+
+**New idea (logged to ROADMAP):** an **edit journal + `file.undo`**. Each
+edit appends `{path, shaBefore, shaAfter, reverse patch}` to a session
+journal. Undo re-applies the reverse patch only while the file still
+hashes to `shaAfter`. That gives file history without full-file backups,
+and it is safe against concurrent edits.
+
+---
+
 ## 2026-12-04 (run 48, local): live gesture-count heartbeat + `until` quota auto-stop
 
 **Audited:** the movement backlog (objective 2). Runs alternate between

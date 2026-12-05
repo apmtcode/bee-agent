@@ -906,6 +906,32 @@ export {
   type FuzzyStrategy,
 } from "./shared/fuzzy-match.js";
 export {
+  decodeFileBuffer,
+  describeFileEdit,
+  encodeFileContent,
+  sha256Text,
+  FileEditor,
+  FileReadTracker,
+  DEFAULT_MAX_EDIT_FILE_BYTES,
+  DEFAULT_UNATTENDED_MAX_STRATEGY,
+  type AppliedFileEdit,
+  type DecodedFile,
+  type FileEditErrorKind,
+  type FileEditRequest,
+  type FileEditResult,
+  type FileEditorOptions,
+  type FileReadRecord,
+} from "./shared/file-edit.js";
+export {
+  diffLines,
+  splitDiffLines,
+  unifiedDiff,
+  type DiffHunk,
+  type DiffOp,
+  type UnifiedDiffOptions,
+  type UnifiedDiffResult,
+} from "./shared/unified-diff.js";
+export {
   DRY_RUN_ACTUATOR,
   MOVEMENT_CONTROL_METHODS,
   MovementControlError,

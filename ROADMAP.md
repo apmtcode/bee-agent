@@ -106,11 +106,26 @@ unchecked items are queued. Keep this richer than you found it each run.
       "did you mean?" hints; `similarityRatio` = difflib ratio. Added:
       `maxStrategy` cap, per-match line ranges, whitespace spans that don't
       swallow trailing whitespace, atomic `applyFuzzyEdits` (MultiEdit).
-- [ ] **`file.edit` / `file.multiEdit` tool** on top of `applyFuzzyEdits`:
-      read → `FileSafetyPolicy` write check → edit → atomic write; return the
-      strategy + line ranges + a unified diff; append `formatNoMatchHint` on
-      not-found; default `maxStrategy: "unicode_normalized"` for unattended
-      runs, full chain when an operator is watching.
+- [x] **`file.edit` / `file.multiEdit` tool** (`shared/file-edit.ts`) — run 49.
+      Port of claude-code `FileEditTool` on the fuzzy chain: `FileReadTracker`
+      read-before-edit (partial reads refused), content-hash staleness
+      (re-checked right before the rename), `FileSafetyPolicy` read+write,
+      notebook / binary / size / directory guards, empty-`oldString` create
+      (refuses to clobber), sibling "did you mean" for missing files,
+      all-or-nothing ordered edits with not-found hints, atomic same-dir
+      write preserving mode, BOM, UTF-16LE and CRLF; `dryRun`; default
+      `maxStrategy: "unicode_normalized"`. New `shared/unified-diff.ts`
+      (Myers O(ND), git-style hunks) returns the diff.
+- [ ] Expose `file.read` / `file.edit` as control-plane RPCs + orchestrator
+      tools (one shared `FileReadTracker` per session); render `diff` in the
+      CLI and gate fuzzy (`fuzzy: true`) edits behind approval in plan mode.
+- [ ] **Edit journal + `file.undo`**: every non-dry-run edit appends
+      `{path, sha256Before, sha256After, reverse patch, runId}` to a
+      per-session JSONL journal. `file.undo` re-applies the reverse patch only
+      if the file's current sha still equals `sha256After` (otherwise refuses
+      with the diff of the intervening change), and `file.history` lists the
+      journal. This gives claude-code-style file history with no full-file
+      backups, and it is safe against concurrent edits.
 - [ ] **Edit-strategy ledger**: record (model, strategy, file) for every
       fuzzy edit and whether the next test/typecheck run passed. If a
       model's similarity-strategy edits (`block_anchor`/`context_aware`)
