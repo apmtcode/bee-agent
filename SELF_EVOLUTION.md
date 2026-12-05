@@ -6,6 +6,69 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-05 (run 53, local): edit journal + `file.undo` / `file.redo` / `file.history`
+
+**Audited:** claude-code's file-history behaviour (it snapshots whole files
+before each edit so the user can rewind) against bee-agent's new edit stack
+(`FileEditor`, run 49; V4A patches, run 52). bee-agent could write files but
+had no way to take a change back. This is the ROADMAP item "Edit journal +
+`file.undo`".
+
+**Changed:** new `src/shared/edit-journal.ts`:
+- **Verifiable line patches**: `createLinePatch` / `applyLinePatch` /
+  `invertLinePatch` / `checkLinePatch` turn the Myers engine's ops into
+  `{at, removed, inserted}` hunks over exact `"\n"`-split lines, so the
+  trailing-newline state round-trips. Each hunk carries the lines it removes,
+  which means the patch checks itself and inverts cleanly.
+- **`EditJournal`**: entries hold `{path, sha256Before|null, sha256After|null,
+  reverse patch, format, mode, runId, batchId, undoOf}` with no full-file
+  backups. Undo is refused unless the file's current sha still equals
+  `sha256After`, and the refusal lists the hunks that drifted. The rebuilt
+  content is re-hashed against `sha256Before` before anything is written, so a
+  corrupt journal can't produce a wrong file. Creations and deletions are
+  journaled too: undoing a creation deletes the file, undoing a deletion
+  recreates it.
+- **Redo comes from the log itself.** An undo is a journal entry with
+  `undoOf` set. `computeUndone` treats an entry as reverted iff a *live*
+  entry reverts it, and `revertDepth` parity picks the target (even = forward
+  effect → undo candidate, odd = undo effect → redo candidate). Long
+  undo→redo→undo chains therefore resolve in true stack order. The first
+  draft got this wrong (redo picked a redo entry and re-undid it); the
+  failing test caught it.
+- **Batches**: `recordV4AChanges` journals a V4A apply as one batch. Undoing
+  any member path reverts the whole batch. Every file is verified before any
+  file is written, and if a later write fails the files already written are
+  restored (`rolledBack`).
+- `FileSafetyPolicy` read+write checks run on undo. Undo calls
+  `tracker.forget` on reverted paths, so the model has to re-read them before
+  editing again. Undo also supports `dryRun` (diff only). Writes go to a temp
+  file in the same directory and are renamed into place, preserving
+  BOM/UTF-16/CRLF/mode.
+- Stores: `InMemoryEditJournalStore`, and `JsonlEditJournalStore`
+  (append-only, skips torn lines, seq numbers continue after reopen).
+  `maxPatchBytes` (default 4 MiB) marks oversized changes as not undoable
+  instead of bloating the journal.
+- `FileEditor` gains `journal` + `runId` options, and results carry a
+  `journalId`.
+
+**Tests:** 20 new (`edit-journal.test.ts`): patch round-trips including EOF
+newline changes, drift detection, the stack order of edit/undo/redo, a long
+chain, conflict refusal, creation undo, CRLF+BOM preservation, dry-run, JSONL
+persistence with a torn tail, the size cap, policy denial, V4A batch
+undo/redo with add/delete, verify-all-before-write, and commit rollback.
+`npm run build` ✅, `npm test` ✅ **726/726** (83 files). The new files have
+no tsc errors.
+
+**New idea (logged to ROADMAP):** **Checkpoint tags in the journal**. The
+orchestrator writes a zero-change `checkpoint` marker entry at each user turn
+(and before each tool batch). `file.rewind { toCheckpoint }` then undoes
+every live entry after the marker, newest first, as one verified batch,
+giving claude-code's conversation-rewind for files. Combined with the
+transcript, rewinding the conversation and the working tree together becomes
+one atomic operation.
+
+---
+
 ## 2026-12-05 (run 52, local): V4A multi-file patches (hermes-agent `tools/patch_parser.py`)
 
 **Audited:** `hermes-agent/tools/patch_parser.py` and its 649-line test suite

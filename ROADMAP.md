@@ -153,13 +153,29 @@ unchecked items are queued. Keep this richer than you found it each run.
 - [ ] Expose `file.read` / `file.edit` as control-plane RPCs + orchestrator
       tools (one shared `FileReadTracker` per session); render `diff` in the
       CLI and gate fuzzy (`fuzzy: true`) edits behind approval in plan mode.
-- [ ] **Edit journal + `file.undo`**: every non-dry-run edit appends
-      `{path, sha256Before, sha256After, reverse patch, runId}` to a
-      per-session JSONL journal. `file.undo` re-applies the reverse patch only
-      if the file's current sha still equals `sha256After` (otherwise refuses
-      with the diff of the intervening change), and `file.history` lists the
-      journal. This gives claude-code-style file history with no full-file
-      backups, and it is safe against concurrent edits.
+- [x] **Edit journal + `file.undo`** (`shared/edit-journal.ts`) — run 53.
+      Verifiable reverse line patches (no full-file backups), sha-gated
+      undo/redo that refuses on drift and names the mismatched hunks,
+      re-hashing before any write, undo-as-entry with revert-depth parity
+      (redo for free, long chains correct), V4A batches that are verified
+      before any write and roll back on failure, create/delete journaling,
+      JSONL store that tolerates torn lines, `FileEditor.journal` →
+      `journalId`.
+- [ ] Expose `file.undo` / `file.redo` / `file.history` as control-plane
+      RPCs (one `EditJournal` per session at
+      `<session>/edit-journal.jsonl`), wire `recordV4AChanges` into the
+      future `file.applyPatch` RPC, and add CLI `/undo`, which renders the
+      diff and the conflict hunks.
+- [ ] **Checkpoint tags + `file.rewind`**: zero-change `checkpoint` marker
+      entries at each user turn / tool batch; `file.rewind { toCheckpoint }`
+      undoes every live entry after the marker as one verified batch. Paired
+      with transcript truncation this gives an atomic "rewind conversation +
+      working tree" (claude-code rewind parity).
+- [ ] **Drift-tolerant undo**: when the sha check fails but
+      `checkLinePatch` reports zero mismatched hunks (the intervening edit
+      touched other lines), offer `force: "hunks-intact"`. It applies the
+      reverse patch, rebasing hunk offsets by searching for the `removed`
+      block near `at`, and reports the rebased offsets.
 - [ ] **Edit-strategy ledger**: record (model, strategy, file) for every
       fuzzy edit and whether the next test/typecheck run passed. If a
       model's similarity-strategy edits (`block_anchor`/`context_aware`)

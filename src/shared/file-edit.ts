@@ -33,6 +33,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
+import type { EditJournal } from "./edit-journal.js";
 import { FileSafetyPolicy } from "./file-safety.js";
 import {
   findClosestLines,
@@ -192,6 +193,8 @@ export type FileEditResult =
       deletions: number;
       sha256Before: string | null;
       sha256After: string;
+      /** Journal entry id when an `EditJournal` recorded the write (enables `file.undo`). */
+      journalId?: string;
     }
   | {
       ok: false;
@@ -212,6 +215,10 @@ export interface FileEditorOptions {
   maxFileBytes?: number;
   /** Mode for newly created files. Default 0o644. */
   createMode?: number;
+  /** When set, every successful write is journaled for `file.undo` / `file.history`. */
+  journal?: EditJournal;
+  /** Tag journal entries with this run/session id. */
+  runId?: string;
 }
 
 let tempCounter = 0;
@@ -356,6 +363,7 @@ export class FileEditor {
     const sha256Before = before === null ? null : sha256Text(before);
     const sha256After = sha256Text(after);
     const dryRun = request.dryRun ?? false;
+    let journalId: string | undefined;
 
     if (!dryRun) {
       // Narrow the race window: re-verify the on-disk content right before
@@ -388,6 +396,18 @@ export class FileEditor {
         throw error;
       }
       this.options.tracker?.recordRead(absolute, after);
+      if (this.options.journal) {
+        const entry = await this.options.journal.record({
+          path: absolute,
+          before,
+          after,
+          source: "file.edit",
+          format,
+          mode: mode ?? this.options.createMode ?? 0o644,
+          ...(this.options.runId ? { runId: this.options.runId } : {}),
+        });
+        if (entry) journalId = entry.id;
+      }
     }
 
     return {
@@ -402,6 +422,7 @@ export class FileEditor {
       deletions: diff.deletions,
       sha256Before,
       sha256After,
+      ...(journalId ? { journalId } : {}),
     };
   }
 
