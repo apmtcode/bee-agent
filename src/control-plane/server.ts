@@ -27,6 +27,7 @@ import { buildRuntimeEventFilter, type RuntimeEventFamily } from "./subscription
 import {
   isMovementControlMethod,
   MovementControlError,
+  type MovementCompareSummary,
   type MovementControlService,
   type MovementReplaySummary,
   type MovementTrainSummary,
@@ -95,6 +96,7 @@ export interface ControlPlaneResultMap {
   "movement.record.stop": MovementRecordingSummary;
   "movement.train": MovementTrainSummary;
   "movement.replay": MovementReplaySummary;
+  "movement.compare": MovementCompareSummary;
   "cron.list": Awaited<ReturnType<OperatorCronService["listJobs"]>>;
   "cron.create": Awaited<ReturnType<OperatorCronService["createJob"]>>;
   "cron.runs": Awaited<ReturnType<OperatorCronService["listRuns"]>>;

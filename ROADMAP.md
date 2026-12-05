@@ -343,10 +343,18 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       `episode` (index / negative / id), verbatim; active-grant provenance
       required; gated by `model`'s profile or a leave-one-out profile;
       `skipPlausibility` honoured only for stored demonstrations.
-- [ ] **Demonstration-vs-model diff** (`movement.compare`): dry-run a stored
-      demonstration and a generation for the same endpoints through the same
-      stack; report per-feature plausibility z-scores side by side + DTW path
-      distance, and rank outlier recordings worth deleting before retraining.
+- [x] **Demonstration-vs-model diff** (`movement.compare`, run 46,
+      `movement/compare.ts`): leave-one-out z-scores + kinematic vetoes rank
+      outlier recordings (default 4σ); with `model`, each demo is diffed
+      against a generation for its endpoints (DTW path distance + the
+      generation's own z-scores vs the model profile). Read-only; `top` cap.
+- [ ] **Outlier quarantine loop**: `movement.compare { quarantine: true }`
+      moves flagged episodes to `<label>.quarantine.jsonl` (keeps consent
+      provenance, still purged on revoke); `movement.train` ignores them;
+      `movement.quarantine.list/restore` undo it. Record in the promotion
+      record how many quarantined episodes were excluded, and re-run
+      `movement.compare` automatically after each recording session so bad
+      gestures never reach a training run silently.
 - [ ] **Demonstration quota planner** (`movement.plan`): use dataset sizes and
       the last promotion record to report, per label, how many more
       demonstrations are needed for k-fold CV with at least N per fold, and

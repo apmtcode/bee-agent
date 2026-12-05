@@ -6,6 +6,43 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-04 (run 46, local): `movement.compare` — demonstration hygiene + model diff
+
+**Audited:** the movement backlog after runs 41–44 (control plane, replay,
+replay-from-demonstration). There was no way to tell *which* recordings were
+bad before training: a single accidental flick or interrupted drag silently
+shifted the medoid/regression fit, and there was no side-by-side view of what
+the human did vs what the model produces for the same endpoints.
+
+**Changed (additive):**
+- New `src/movement/compare.ts`:
+  - `dtwDistance` — dynamic-time-warping mean alignment cost between two
+    resampled pointer paths (tempo-tolerant, unlike index-wise
+    `pathDistance`).
+  - `compareDemonstrations(episodes, { maxScore, model, modelProfile })` —
+    scores every demonstration against a **leave-one-out** plausibility
+    profile of its siblings (labels with too few siblings → `unprofiled`,
+    kinematic vetoes still apply), ranks outliers first then by worst
+    z-score; with a model, regenerates each demo's endpoints and reports DTW
+    px / normalized DTW and the generation's own z-scores + plausibility.
+  - `describeComparison` one-liner for CLIs/chat.
+- `movement.compare` RPC in `MovementControlService` (`dataset`, optional
+  `model`, `maxScore`, `top` with `truncated` flag); typed in
+  `ControlPlaneResultMap`; exported from `src/index.ts`. Read-only.
+- New `compare.test.ts` (7 tests): DTW properties, injected glitch ranked
+  first with all humans unflagged, unprofiled/veto handling, model diff,
+  RPC happy path + truncation + validation/NOT_FOUND errors.
+
+**Test results:** `npm run build` ✅. `npm test` ✅ **562/562** (76 files).
+Typecheck unchanged at 71 pre-existing errors (none in new code).
+
+**New idea (logged to ROADMAP):** **Outlier quarantine loop** — let
+`movement.compare` move flagged episodes into a reversible quarantine file
+that training ignores (still consent-purged), auto-run it after every
+recording session, and record excluded counts in the promotion record.
+
+---
+
 ## 2026-12-04 (run 45, local): session auto-titling (hermes parity)
 
 **Audited:** `hermes-agent/agent/` remaining small candidates

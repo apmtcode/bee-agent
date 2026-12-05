@@ -881,7 +881,15 @@ export {
   describeTraining,
   isMovementControlMethod,
 } from "./movement/control.js";
+export { compareDemonstrations, describeComparison, dtwDistance } from "./movement/compare.js";
 export type {
+  CompareDemonstrationsOptions,
+  DemonstrationComparison,
+  DemonstrationComparisonReport,
+  DemonstrationModelDiff,
+} from "./movement/compare.js";
+export type {
+  MovementCompareSummary,
   MovementControlServiceOptions,
   MovementReplaySummary,
   MovementTrainSummary,

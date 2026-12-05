@@ -15,6 +15,7 @@ import {
   type PlausibilityProfile,
 } from "./plausibility.js";
 import { RecordingActuator, type InputActuator, type ReplayResult } from "./replay.js";
+import { compareDemonstrations, describeComparison, type DemonstrationComparisonReport } from "./compare.js";
 import type { SafeActuatorReleaseReport } from "./safe-actuator.js";
 import type { MovementGenerateRequest, MovementModel } from "./model.js";
 import { trainAndPromoteMovementModel, type MovementPromotionRecord, type MovementPromotionRoute } from "./promotion.js";
@@ -146,7 +147,19 @@ export const MOVEMENT_CONTROL_METHODS = [
   "movement.models.get",
   "movement.generate",
   "movement.replay",
+  "movement.compare",
 ] as const;
+
+export type MovementCompareSummary = DemonstrationComparisonReport & {
+  dataset: string;
+  /** Model whose generations were diffed against each demonstration, if any. */
+  modelName?: string;
+  /** True when `ranked` was cut to `top` entries. */
+  truncated?: boolean;
+  message: string;
+};
+
+const DEFAULT_COMPARE_TOP = 20;
 
 export type MovementControlMethod = (typeof MOVEMENT_CONTROL_METHODS)[number];
 
@@ -211,6 +224,8 @@ export class MovementControlService {
         return await this.generate(params);
       case "movement.replay":
         return await this.replay(params);
+      case "movement.compare":
+        return await this.compare(params);
       default:
         throw new MovementControlError("INVALID_REQUEST", `unknown method: ${method}`);
     }
@@ -326,6 +341,53 @@ export class MovementControlService {
     if (start) request.start = start;
     if (end) request.end = end;
     return { name, model, episode: model.generate(request) };
+  }
+
+  /**
+   * Rank a dataset's demonstrations by how unlike their siblings they are
+   * (leave-one-out plausibility z-scores + kinematic vetoes) and, with
+   * `model`, diff each against a generation for the same endpoints (DTW path
+   * distance, the generation's own plausibility scores). Read-only: nothing is
+   * actuated or deleted.
+   */
+  private async compare(params: Params): Promise<MovementCompareSummary> {
+    const dataset = requiredString(params, "dataset");
+    const maxScore = optionalPositive(params, "maxScore");
+    const top = optionalPositive(params, "top") ?? DEFAULT_COMPARE_TOP;
+    if (!Number.isInteger(top)) throw new MovementControlError("INVALID_REQUEST", "top must be a positive integer");
+    const episodes = await this.store.readEpisodes(dataset);
+    if (episodes.length === 0) throw new MovementControlError("NOT_FOUND", `no movement dataset: ${dataset}`);
+
+    const modelName = optionalString(params, "model");
+    let model: MovementModel | undefined;
+    let modelProfile: PlausibilityProfile | undefined;
+    if (modelName !== undefined) {
+      const name = validModelName(this.store, modelName);
+      model = await this.store.loadAnyModel(name);
+      if (!model) throw new MovementControlError("NOT_FOUND", `no movement model: ${name}`);
+      if (!model.labels().includes(dataset)) {
+        throw new MovementControlError(
+          "INVALID_REQUEST",
+          `model ${name} has no label "${dataset}" (known: ${model.labels().join(", ") || "none"})`,
+        );
+      }
+      modelProfile = await this.store.loadPlausibilityProfile(name);
+    }
+
+    const report = compareDemonstrations(episodes, {
+      ...(maxScore !== undefined ? { maxScore } : {}),
+      ...(model ? { model } : {}),
+      ...(modelProfile ? { modelProfile } : {}),
+    });
+    const summary: MovementCompareSummary = {
+      dataset,
+      ...(modelName !== undefined ? { modelName } : {}),
+      ...report,
+      ranked: report.ranked.slice(0, top),
+      message: describeComparison(dataset, report),
+    };
+    if (report.ranked.length > top) summary.truncated = true;
+    return summary;
   }
 
   private async replay(params: Params): Promise<MovementReplaySummary> {
