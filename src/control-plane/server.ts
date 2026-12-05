@@ -33,6 +33,7 @@ import {
   type MovementTrainSummary,
 } from "../movement/control.js";
 import type { MovementRecordingStatus, MovementRecordingSummary } from "../movement/recording-session.js";
+import type { DemonstrationPlan } from "../movement/plan.js";
 import {
   buildWebhookChatRemoteId,
   buildWebhookChatReplyRequest,
@@ -97,6 +98,7 @@ export interface ControlPlaneResultMap {
   "movement.train": MovementTrainSummary;
   "movement.replay": MovementReplaySummary;
   "movement.compare": MovementCompareSummary;
+  "movement.plan": DemonstrationPlan;
   "cron.list": Awaited<ReturnType<OperatorCronService["listJobs"]>>;
   "cron.create": Awaited<ReturnType<OperatorCronService["createJob"]>>;
   "cron.runs": Awaited<ReturnType<OperatorCronService["listRuns"]>>;

@@ -6,6 +6,54 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-05 (run 51, local): demonstration quota planner (`movement.plan`, `until: "auto"`)
+
+**Audited:** the movement backlog. Runs 49 and 50 were parity ports, so this
+run is a movement run. The pipeline could record, train, compare and replay,
+but it never told the operator *how many* demonstrations to record, or for
+which gestures. That decision was left to guesswork, even though the
+promotion record already holds the signal needed to make it.
+
+**Changed (additive):** new `src/movement/plan.ts` + 9 tests, exported from
+`src/index.ts`.
+- `planDemonstrations(datasets, record?, opts)` computes per-label targets:
+  - **coverage**: `folds × minPerFold`, with defaults of the record's folds
+    (else 5) and 2 per fold;
+  - **plausibility**: at least 3 demonstrations, so a profile can fit;
+  - **uncertain winner**: when the best two kinds' per-label CV errors are
+    closer than the CV noise (the larger fold std-dev), the target is
+    `n·(noise/gap)²`, the count at which the gap would clear the noise since
+    standard error ∝ 1/√n. It is capped at `maxTarget`, and a zero gap counts
+    as maximally uncertain. The pooled `mixture` score is ignored.
+  - Staleness comes from `newSinceTraining`, using each label's held-out count
+    at training time as the baseline. `retrainSuggested` triggers at ≥20% new
+    demonstrations or for an untrained label. Labels that were purged but
+    still sit in the record are replanned from 0.
+- `recordCalls` are ready-to-send `movement.record.start` calls. Segmented
+  `<base>/<kind>` labels are grouped into one call per base with an `until`
+  gesture quota. Unsegmented labels get `segment: false`.
+- `movement.plan` RPC (params `model`, `labels`, `folds`, `minPerFold`,
+  `maxTarget`, `retrainFraction`, all validated) is typed in
+  `ControlPlaneResultMap`.
+- `movement.record.start { until: "auto" }` derives the quota from the plan,
+  with the same params. It refuses with a clear message when every
+  `<label>/*` dataset already meets its target, or when nothing exists to
+  plan from.
+- Bug caught by a test: `0.11 − 0.1` gives a gap a hair under 0.01, so `ceil`
+  produced 49 instead of 48. Fixed with an epsilon before `ceil`.
+
+**Test results:** `typecheck:src` ✅ (and the new files are clean under the
+full `tsc`), `npm run build` ✅, `npm test` ✅ **673/673** (81 files).
+
+**New idea (logged to ROADMAP):** learning-curve extrapolation. Re-run CV on
+nested subsamples (25/50/75/100% of each label), fit `error(n) = a·n^-b + c`,
+and report the predicted demonstrations needed to reach a target pixel error,
+plus the asymptote `c`. When `c` is already near the current error, more data
+won't help and the planner should say "change model kind" instead of
+"record more".
+
+---
+
 ## 2026-12-05 (run 50, local): SSRF guard (hermes-agent `tools/url_safety.py`)
 
 **Audited:** `hermes-agent/tools/url_safety.py` and its test suite against

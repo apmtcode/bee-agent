@@ -27,6 +27,7 @@ import {
 import type { InputEventSource } from "./source.js";
 import type { MovementSegmentKind } from "./segment.js";
 import type { GestureQuota } from "./gesture-counter.js";
+import { planDemonstrations, quotaForBaseLabel, type DemonstrationPlan } from "./plan.js";
 import { MovementConsentError, type FileMovementDatasetStore, type MovementPurgeResult } from "./store.js";
 
 /**
@@ -185,6 +186,7 @@ export const MOVEMENT_CONTROL_METHODS = [
   "movement.generate",
   "movement.replay",
   "movement.compare",
+  "movement.plan",
 ] as const;
 
 export type MovementCompareSummary = DemonstrationComparisonReport & {
@@ -263,6 +265,8 @@ export class MovementControlService {
         return await this.replay(params);
       case "movement.compare":
         return await this.compare(params);
+      case "movement.plan":
+        return await this.buildPlan(params);
       default:
         throw new MovementControlError("INVALID_REQUEST", `unknown method: ${method}`);
     }
@@ -282,7 +286,7 @@ export class MovementControlService {
       );
     }
     const segment = optionalBoolean(params, "segment");
-    const until = parseGestureQuota(params?.until);
+    const until = params?.until === "auto" ? await this.autoQuota(label, params) : parseGestureQuota(params?.until);
     if (until && segment === false) {
       throw new MovementControlError("INVALID_REQUEST", "until requires segmentation (segment must not be false)");
     }
@@ -302,6 +306,62 @@ export class MovementControlService {
       if (error instanceof MovementConsentError) throw error;
       throw new MovementControlError("INVALID_REQUEST", error instanceof Error ? error.message : String(error));
     }
+  }
+
+  /**
+   * Derive `until` from the demonstration plan: the missing counts of every
+   * `<label>/<kind>` dataset (and of the model's labels when `model` names a
+   * promotion record).
+   */
+  private async autoQuota(label: string, params: Params): Promise<GestureQuota> {
+    const plan = await this.buildPlan(params);
+    const quota = quotaForBaseLabel(plan, label);
+    if (!quota) {
+      const known = plan.labels.some((l) => l.segment?.base === label);
+      throw new MovementControlError(
+        "INVALID_REQUEST",
+        known
+          ? `until: "auto" — every ${label}/* dataset already meets its target; pass an explicit until to record more`
+          : `until: "auto" — no ${label}/* datasets or model labels to plan from; pass an explicit until`,
+      );
+    }
+    return quota;
+  }
+
+  /** Per-label demonstration targets from dataset sizes and (optionally) a promotion record. */
+  private async buildPlan(params: Params): Promise<DemonstrationPlan> {
+    const modelName = optionalString(params, "model");
+    let record: MovementPromotionRecord | undefined;
+    if (modelName !== undefined) {
+      const name = validModelName(this.store, modelName);
+      record = await this.store.loadPromotionRecord<MovementPromotionRecord>(name);
+      if (!record) throw new MovementControlError("NOT_FOUND", `no promoted movement model: ${name}`);
+    }
+    const labels = optionalStringArray(params, "labels");
+    for (const key of ["folds", "minPerFold", "maxTarget"] as const) {
+      const v = optionalPositive(params, key);
+      if (v !== undefined && !Number.isInteger(v)) {
+        throw new MovementControlError("INVALID_REQUEST", `${key} must be a positive integer`);
+      }
+    }
+    const folds = optionalPositive(params, "folds");
+    if (folds !== undefined && folds < 2) throw new MovementControlError("INVALID_REQUEST", "folds must be ≥ 2");
+    const retrainFraction = optionalNumber(params, "retrainFraction");
+    if (retrainFraction !== undefined && retrainFraction < 0) {
+      throw new MovementControlError("INVALID_REQUEST", "retrainFraction must be ≥ 0");
+    }
+    let datasets = (await this.store.listDatasets()).map(({ label, episodes }) => ({ label, episodes }));
+    if (labels) {
+      const wanted = new Set(labels);
+      datasets = datasets.filter((d) => wanted.has(d.label));
+      if (record) record = { ...record, labels: record.labels.filter((l) => wanted.has(l)) };
+    }
+    return planDemonstrations(datasets, record, {
+      folds,
+      minPerFold: optionalPositive(params, "minPerFold"),
+      maxTarget: optionalPositive(params, "maxTarget"),
+      retrainFraction,
+    });
   }
 
   private async stopRecording(id: string): Promise<MovementRecordingSummary> {

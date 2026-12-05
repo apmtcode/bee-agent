@@ -409,12 +409,18 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       record how many quarantined episodes were excluded, and re-run
       `movement.compare` automatically after each recording session so bad
       gestures never reach a training run silently.
-- [ ] **Demonstration quota planner** (`movement.plan`): use dataset sizes and
-      the last promotion record to report, per label, how many more
-      demonstrations are needed for k-fold CV with at least N per fold, and
-      flag labels where high CV variance between kinds means more data could
-      change the winner. Emit a `movement.record.start` call with an `until`
-      quota (pairs with the live gesture-count heartbeat).
+- [x] **Demonstration quota planner** (`movement.plan`, run 51,
+      `movement/plan.ts`): per-label coverage target (folds × minPerFold,
+      ≥3 for plausibility). Uncertain winners (best two kinds within CV
+      noise) ask for `n·(noise/gap)²`, capped. `newSinceTraining` and
+      `retrainSuggested` handle staleness. Emits grouped `movement.record.start`
+      calls with `until` quotas.
+- [ ] **Learning-curve extrapolation**: CV on nested subsamples (25/50/75/100%)
+      per label, fit `error(n) = a·n^-b + c`, and report demonstrations needed
+      for a target px error and the asymptote `c`. When `c` ≈ current error,
+      the planner says "try another model kind" instead of "record more".
+- [ ] CLI `movement plan` rendering `describePlan` plus a one-keystroke
+      "start the suggested recording" action.
 - [ ] Real OS adapters behind the interfaces: macOS `CGEventTap` source /
       `CGEventPost` actuator via a small helper binary; keep out of tests.
 - [x] Segmentation: `segmentEpisode` (`movement/segment.ts`) — run 13. Splits a
@@ -448,7 +454,7 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       13 to go"). When a quota kind stalls (no new gesture of that kind for
       60 s while other kinds keep arriving), it nudges the operator ("you're
       clicking, not dragging"). This catches mislabeled sessions early.
-- [ ] **Quota from the promotion record**: `movement.record.start { until: "auto" }`
+- [x] **Quota from the promotion record** (run 51): `movement.record.start { until: "auto" }`
       derives the quota from the label's last promotion record (folds ×
       min-per-fold − current episodes). It pairs with the demonstration quota planner.
 - [ ] **Segment boundary confidence**: score each segment (e.g. velocity

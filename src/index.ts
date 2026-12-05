@@ -964,6 +964,21 @@ export {
   isMovementControlMethod,
 } from "./movement/control.js";
 export { compareDemonstrations, describeComparison, dtwDistance } from "./movement/compare.js";
+export {
+  PLAN_SEGMENT_KINDS,
+  describePlan,
+  planDemonstrations,
+  quotaForBaseLabel,
+  splitSegmentLabel,
+} from "./movement/plan.js";
+export type {
+  DatasetCount,
+  DemonstrationPlan,
+  DemonstrationPlanOptions,
+  DemonstrationPlanReason,
+  LabelDemonstrationPlan,
+  PlannedRecordCall,
+} from "./movement/plan.js";
 export type {
   CompareDemonstrationsOptions,
   DemonstrationComparison,
