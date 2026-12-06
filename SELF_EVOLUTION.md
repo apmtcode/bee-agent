@@ -6,6 +6,60 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-05 (run 54, local): outlier quarantine loop (`movement.compare { quarantine: true }`)
+
+**Audited:** the movement-learning backlog after runs 46 (`movement.compare`)
+and 51 (`movement.plan`). `movement.compare` could rank bad demonstrations
+(accidental flicks, interrupted drags), but the only remedy was deleting
+data by hand, so a flagged glitch still went into the next `movement.train`.
+There was also no undo for a false positive.
+
+**Changed (additive):**
+- `events.ts`: optional `MovementEpisode.quarantine` mark (`at`, `reasons`,
+  `worst`), validated when present.
+- `store.ts`: `quarantinePath(label)` → `<root>/quarantine/<stem>.jsonl`
+  (same JSONL format, a separate directory, so `listDatasets` and
+  `loadTrainingEpisodes` never see it). `quarantine(label, requests)` moves
+  episodes and stamps the mark. `readQuarantined`, `listQuarantine`,
+  `quarantineCounts` and `restoreQuarantined(label, ids?)` strip the mark
+  and refuse episodes whose consent grant is no longer active. Crash
+  ordering is copy before shrink, so an interruption leaves a duplicate,
+  never a loss, and the next call heals duplicates by id. `purgeByGrant`,
+  `purgeInactiveGrants`, `prune` (retention) and `provenance` now cover
+  quarantine files too: revoking consent still erases quarantined data.
+  `append` rejects episodes that still carry a mark.
+- `promotion.ts`: the promotion record gets `quarantined: { label: n }` for
+  trained labels. `describeTraining` says "N quarantined demonstration(s)
+  excluded".
+- `control.ts`: `movement.compare { quarantine: true, maxQuarantineFraction? }`
+  quarantines every flagged outlier, not just the `top` slice. A
+  fraction cap (default 0.3) refuses to act when too much of a dataset
+  looks abnormal (a likely mislabeled or bimodal dataset) and reports
+  `skipped`. New RPCs `movement.quarantine.list { dataset? }` and
+  `movement.quarantine.restore { dataset, episodes? }`. `movement.train`
+  returns `quarantined`. Typed in `ControlPlaneResultMap`; types exported.
+
+**Tests:** new `src/movement/quarantine.test.ts` (9 tests): move/restore
+round trip with provenance; the dataset file is deleted when emptied;
+revoke purge plus retention apply to quarantine; restore is refused for a
+revoked grant; marked append is rejected; the interrupted-quarantine
+duplicate heals; and the RPC flow compare→quarantine→train
+(excluded + recorded)→restore→retrain, plus the fraction cap and param
+validation. `npm run build` ✅, `npm test` ✅ **735/735** (84 files),
+`typecheck:src` clean. One full-suite run reported a single unhandled error
+that did not reproduce in 3 reruns; it matches the known flake class, see
+the ROADMAP flake items.
+
+**New idea (logged to ROADMAP):** **Quarantine-aware recording hygiene on
+stop**. `movement.record.stop { hygiene: "report" | "quarantine" }` runs
+`compareDemonstrations` on each dataset the session appended to, scoring
+only the *new* episodes against a profile of the old ones (not
+leave-one-out across everything, so a fresh session can't drag the profile
+toward its own glitches). It returns the per-dataset report, so bad gestures
+are caught seconds after recording instead of at training time.
+
+---
+
 ## 2026-12-05 (run 53, local): edit journal + `file.undo` / `file.redo` / `file.history`
 
 **Audited:** claude-code's file-history behaviour (it snapshots whole files

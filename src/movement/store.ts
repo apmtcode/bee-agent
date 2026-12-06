@@ -8,6 +8,7 @@ import {
   encodeMovementDataset,
   validateMovementEpisode,
   type MovementEpisode,
+  type MovementQuarantineMark,
 } from "./events.js";
 import { TemplateMovementModel, type MovementModel, type SerializedTemplateModel } from "./model.js";
 import { RegressionMovementModel, type SerializedRegressionModel } from "./regression-model.js";
@@ -86,6 +87,34 @@ export type PurgeInactiveOptions = {
   includeUnstamped?: boolean;
 };
 
+export type QuarantineRequest = {
+  id: string;
+  reasons: string[];
+  worst?: { feature: string; score: number };
+};
+
+export type QuarantineResult = {
+  label: string;
+  /** Episode ids moved into quarantine by this call. */
+  quarantined: string[];
+  /** Requested ids not present in the live dataset (already quarantined, purged or unknown). */
+  missing: string[];
+};
+
+export type RestoreQuarantineResult = {
+  label: string;
+  restored: string[];
+  missing: string[];
+  /** Episodes left in quarantine, e.g. because their consent grant is no longer active. */
+  rejected: Array<{ id: string; errors: string[] }>;
+};
+
+export type QuarantineSummary = {
+  label: string;
+  episodes: number;
+  newestAt?: string;
+};
+
 export class MovementConsentError extends Error {
   constructor(message: string) {
     super(message);
@@ -132,6 +161,11 @@ export class FileMovementDatasetStore {
     return path.join(this.rootDir, "datasets", `${movementLabelFileStem(label)}.jsonl`);
   }
 
+  /** `<root>/quarantine/<stem>.jsonl`: demonstrations set aside from training (same JSONL format). */
+  quarantinePath(label: string): string {
+    return path.join(this.rootDir, "quarantine", `${movementLabelFileStem(label)}.jsonl`);
+  }
+
   modelPath(name: string): string {
     if (!/^[A-Za-z0-9._-]+$/.test(name) || name.startsWith(".")) {
       throw new Error(`invalid model name: ${name}`);
@@ -175,6 +209,9 @@ export class FileMovementDatasetStore {
         // data authorized by a revoked/expired grant is never re-persisted.
         if (errors.length === 0 && episode.consentGrantId && !activeIds.has(episode.consentGrantId)) {
           errors.push(`consent grant ${episode.consentGrantId} is no longer active`);
+        }
+        if (errors.length === 0 && episode.quarantine !== undefined) {
+          errors.push("quarantined episodes cannot be appended; use restoreQuarantined");
         }
         if (errors.length > 0) {
           result.rejected.push({ id: String((episode as { id?: unknown })?.id ?? "?"), errors });
@@ -277,7 +314,7 @@ export class FileMovementDatasetStore {
   /** How many stored episodes each grant authorized. */
   async provenance(): Promise<MovementProvenanceSummary> {
     const summary: MovementProvenanceSummary = { byGrant: {}, unstamped: 0 };
-    for (const file of await this.datasetFiles()) {
+    for (const file of [...(await this.datasetFiles()), ...(await this.jsonlFiles("quarantine"))]) {
       for (const episode of safeDecode(await fs.promises.readFile(file, "utf8")).episodes) {
         if (episode.consentGrantId) {
           summary.byGrant[episode.consentGrantId] = (summary.byGrant[episode.consentGrantId] ?? 0) + 1;
@@ -299,7 +336,9 @@ export class FileMovementDatasetStore {
       let removed = 0;
       let datasets = 0;
       let deletedFiles = 0;
-      for (const file of await this.datasetFiles()) {
+      const quarantineFiles = new Set(await this.jsonlFiles("quarantine"));
+      for (const file of [...(await this.datasetFiles()), ...quarantineFiles]) {
+        const live = !quarantineFiles.has(file);
         let decoded: ReturnType<typeof decodeMovementDataset>;
         try {
           decoded = decodeMovementDataset(await fs.promises.readFile(file, "utf8"));
@@ -310,19 +349,17 @@ export class FileMovementDatasetStore {
         const kept = decoded.episodes.filter(keep);
         const dropped = decoded.episodes.length - kept.length;
         if (dropped === 0) {
-          datasets += 1;
+          if (live) datasets += 1;
           continue;
         }
         removed += dropped;
         if (kept.length === 0) {
           await fs.promises.rm(file, { force: true });
-          deletedFiles += 1;
+          if (live) deletedFiles += 1;
           continue;
         }
-        const temp = `${file}.${process.pid}.tmp`;
-        await fs.promises.writeFile(temp, encodeMovementDataset(kept), { encoding: "utf8", mode: 0o600 });
-        await fs.promises.rename(temp, file);
-        datasets += 1;
+        await writeDatasetFile(file, kept);
+        if (live) datasets += 1;
       }
       return { removed, datasets, deletedFiles };
     });
@@ -383,8 +420,130 @@ export class FileMovementDatasetStore {
     return data === undefined ? undefined : parsePlausibilityProfile(data);
   }
 
+  /**
+   * Move episodes out of a label's live dataset into its quarantine file, so
+   * training and stored-demonstration replay stop seeing them. Provenance is
+   * kept, so revoking the grant still purges them, and `prune` still applies
+   * retention. The quarantine file is written before the dataset shrinks: a
+   * crash in between leaves a duplicate (healed on the next call), never a loss.
+   */
+  async quarantine(label: string, requests: QuarantineRequest[]): Promise<QuarantineResult> {
+    return await this.serialize(async () => {
+      const result: QuarantineResult = { label, quarantined: [], missing: [] };
+      const datasetFile = this.datasetPath(label);
+      const quarantineFile = this.quarantinePath(label);
+      const live = await readDatasetStrict(datasetFile);
+      const held = await readDatasetStrict(quarantineFile);
+      const heldIds = new Set(held.map((episode) => episode.id));
+      const byId = new Map(requests.map((request) => [request.id, request]));
+      const at = this.now().toISOString();
+      const moved: MovementEpisode[] = [];
+      const kept: MovementEpisode[] = [];
+      for (const episode of live) {
+        const request = episode.label === label ? byId.get(episode.id) : undefined;
+        if (!request) {
+          kept.push(episode);
+          continue;
+        }
+        result.quarantined.push(episode.id);
+        if (heldIds.has(episode.id)) continue; // healed duplicate from an interrupted earlier call
+        const mark: MovementQuarantineMark = {
+          at,
+          reasons: [...request.reasons],
+          ...(request.worst ? { worst: { ...request.worst } } : {}),
+        };
+        moved.push({ ...episode, quarantine: mark });
+      }
+      const found = new Set(result.quarantined);
+      result.missing = requests.map((request) => request.id).filter((id) => !found.has(id));
+      if (result.quarantined.length === 0) return result;
+      if (moved.length > 0) await writeDatasetFile(quarantineFile, [...held, ...moved]);
+      await writeDatasetFile(datasetFile, kept);
+      return result;
+    });
+  }
+
+  /** Episodes currently quarantined for a label (each carries its `quarantine` mark). */
+  async readQuarantined(label: string): Promise<MovementEpisode[]> {
+    const raw = await readTextOrEmpty(this.quarantinePath(label));
+    return raw ? safeDecode(raw).episodes.filter((episode) => episode.label === label) : [];
+  }
+
+  async listQuarantine(): Promise<QuarantineSummary[]> {
+    const summaries: QuarantineSummary[] = [];
+    for (const file of await this.jsonlFiles("quarantine")) {
+      const episodes = safeDecode(await fs.promises.readFile(file, "utf8")).episodes;
+      const label = episodes[0]?.label;
+      if (!label) continue;
+      const newestAt = episodes
+        .map((episode) => episode.quarantine?.at ?? episode.createdAt)
+        .sort()
+        .at(-1);
+      summaries.push({ label, episodes: episodes.length, ...(newestAt ? { newestAt } : {}) });
+    }
+    return summaries.sort((a, b) => a.label.localeCompare(b.label));
+  }
+
+  /** Quarantined-episode counts per label (labels with none are omitted). */
+  async quarantineCounts(labels?: string[]): Promise<Record<string, number>> {
+    const counts: Record<string, number> = {};
+    for (const summary of await this.listQuarantine()) {
+      if (labels && !labels.includes(summary.label)) continue;
+      counts[summary.label] = summary.episodes;
+    }
+    return counts;
+  }
+
+  /**
+   * Move quarantined episodes (all, or the given ids) back into the live
+   * dataset with their mark stripped. Episodes whose consent grant is no
+   * longer active stay quarantined (and are reported) — they are due for
+   * purging, not reuse. The dataset is written before the quarantine shrinks.
+   */
+  async restoreQuarantined(label: string, ids?: string[]): Promise<RestoreQuarantineResult> {
+    const activeIds = new Set((await this.options.consent.listActive(this.now())).map((g) => g.id));
+    return await this.serialize(async () => {
+      const result: RestoreQuarantineResult = { label, restored: [], missing: [], rejected: [] };
+      const datasetFile = this.datasetPath(label);
+      const quarantineFile = this.quarantinePath(label);
+      const held = await readDatasetStrict(quarantineFile);
+      const live = await readDatasetStrict(datasetFile);
+      const liveIds = new Set(live.map((episode) => episode.id));
+      const wanted = ids ? new Set(ids) : undefined;
+      const back: MovementEpisode[] = [];
+      const stay: MovementEpisode[] = [];
+      for (const episode of held) {
+        if (episode.label !== label || (wanted && !wanted.has(episode.id))) {
+          stay.push(episode);
+          continue;
+        }
+        if (episode.consentGrantId && !activeIds.has(episode.consentGrantId)) {
+          result.rejected.push({ id: episode.id, errors: [`consent grant ${episode.consentGrantId} is no longer active`] });
+          stay.push(episode);
+          continue;
+        }
+        result.restored.push(episode.id);
+        if (liveIds.has(episode.id)) continue; // healed duplicate from an interrupted earlier call
+        const { quarantine: _mark, ...clean } = episode;
+        back.push(clean);
+      }
+      if (wanted) {
+        const seen = new Set([...result.restored, ...result.rejected.map((r) => r.id)]);
+        result.missing = [...wanted].filter((id) => !seen.has(id));
+      }
+      if (result.restored.length === 0) return result;
+      if (back.length > 0) await writeDatasetFile(datasetFile, [...live, ...back]);
+      await writeDatasetFile(quarantineFile, stay);
+      return result;
+    });
+  }
+
   private async datasetFiles(): Promise<string[]> {
-    const dir = path.join(this.rootDir, "datasets");
+    return await this.jsonlFiles("datasets");
+  }
+
+  private async jsonlFiles(subdir: string): Promise<string[]> {
+    const dir = path.join(this.rootDir, subdir);
     try {
       const entries = await fs.promises.readdir(dir);
       return entries
@@ -431,6 +590,25 @@ function safeDecode(raw: string): ReturnType<typeof decodeMovementDataset> {
   } catch {
     return { episodes: [], rejected: [{ line: 1, errors: ["unreadable dataset"] }] };
   }
+}
+
+/** Episodes of a dataset file; [] when missing. Throws on an unparseable file (never rewrite what we can't read). */
+async function readDatasetStrict(file: string): Promise<MovementEpisode[]> {
+  const raw = await readTextOrEmpty(file);
+  if (!raw) return [];
+  return decodeMovementDataset(raw).episodes;
+}
+
+/** Atomically replace a dataset file (temp + rename); removes it when no episodes remain. */
+async function writeDatasetFile(file: string, episodes: MovementEpisode[]): Promise<void> {
+  if (episodes.length === 0) {
+    await fs.promises.rm(file, { force: true });
+    return;
+  }
+  await fs.promises.mkdir(path.dirname(file), { recursive: true });
+  const temp = `${file}.${process.pid}.tmp`;
+  await fs.promises.writeFile(temp, encodeMovementDataset(episodes), { encoding: "utf8", mode: 0o600 });
+  await fs.promises.rename(temp, file);
 }
 
 async function fileExists(file: string): Promise<boolean> {

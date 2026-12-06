@@ -28,7 +28,13 @@ import type { InputEventSource } from "./source.js";
 import type { MovementSegmentKind } from "./segment.js";
 import type { GestureQuota } from "./gesture-counter.js";
 import { planDemonstrations, quotaForBaseLabel, type DemonstrationPlan } from "./plan.js";
-import { MovementConsentError, type FileMovementDatasetStore, type MovementPurgeResult } from "./store.js";
+import {
+  MovementConsentError,
+  type FileMovementDatasetStore,
+  type MovementPurgeResult,
+  type RestoreQuarantineResult,
+} from "./store.js";
+import type { MovementQuarantineMark } from "./events.js";
 
 /**
  * Control-plane facade for the movement-learning subsystem. The operator
@@ -165,6 +171,8 @@ export type MovementTrainSummary = {
   plausibilityPath: string;
   /** Labels with enough demonstrations to be profiled; others cannot be replayed. */
   plausibilityLabels: string[];
+  /** Quarantined demonstrations per trained label excluded from this run. */
+  quarantined?: Record<string, number>;
   /** One-line, human-readable outcome for CLIs and chat channels. */
   message: string;
 };
@@ -187,6 +195,8 @@ export const MOVEMENT_CONTROL_METHODS = [
   "movement.replay",
   "movement.compare",
   "movement.plan",
+  "movement.quarantine.list",
+  "movement.quarantine.restore",
 ] as const;
 
 export type MovementCompareSummary = DemonstrationComparisonReport & {
@@ -195,10 +205,33 @@ export type MovementCompareSummary = DemonstrationComparisonReport & {
   modelName?: string;
   /** True when `ranked` was cut to `top` entries. */
   truncated?: boolean;
+  /** Present when `quarantine: true` was requested. */
+  quarantine?: {
+    /** Outlier episode ids moved to the label's quarantine file. */
+    quarantined: string[];
+    /** Why nothing was quarantined although outliers were flagged (e.g. the fraction cap). */
+    skipped?: string;
+  };
   message: string;
 };
 
+export type MovementQuarantineListResult = {
+  datasets: Array<{
+    label: string;
+    episodes: Array<{ id: string; createdAt: string; mark?: MovementQuarantineMark }>;
+  }>;
+  total: number;
+};
+
+export type MovementQuarantineRestoreSummary = RestoreQuarantineResult & { message: string };
+
 const DEFAULT_COMPARE_TOP = 20;
+/**
+ * `movement.compare { quarantine: true }` refuses to set aside more than this
+ * fraction of a dataset: when that many demonstrations look abnormal, the
+ * dataset is probably mislabeled or bimodal, and a human should look first.
+ */
+const DEFAULT_MAX_QUARANTINE_FRACTION = 0.3;
 
 export type MovementControlMethod = (typeof MOVEMENT_CONTROL_METHODS)[number];
 
@@ -265,6 +298,10 @@ export class MovementControlService {
         return await this.replay(params);
       case "movement.compare":
         return await this.compare(params);
+      case "movement.quarantine.list":
+        return await this.listQuarantine(params);
+      case "movement.quarantine.restore":
+        return await this.restoreQuarantine(params);
       case "movement.plan":
         return await this.buildPlan(params);
       default:
@@ -418,6 +455,7 @@ export class MovementControlService {
       recordPath: result.recordPath,
       plausibilityPath,
       plausibilityLabels: profile.labels.map((l) => l.label),
+      ...(record.quarantined ? { quarantined: record.quarantined } : {}),
       message: describeTraining(record),
     };
   }
@@ -458,6 +496,9 @@ export class MovementControlService {
     const maxScore = optionalPositive(params, "maxScore");
     const top = optionalPositive(params, "top") ?? DEFAULT_COMPARE_TOP;
     if (!Number.isInteger(top)) throw new MovementControlError("INVALID_REQUEST", "top must be a positive integer");
+    const quarantine = optionalBoolean(params, "quarantine") ?? false;
+    const maxFraction = optionalPositive(params, "maxQuarantineFraction") ?? DEFAULT_MAX_QUARANTINE_FRACTION;
+    if (maxFraction > 1) throw new MovementControlError("INVALID_REQUEST", "maxQuarantineFraction must be in (0, 1]");
     const episodes = await this.store.readEpisodes(dataset);
     if (episodes.length === 0) throw new MovementControlError("NOT_FOUND", `no movement dataset: ${dataset}`);
 
@@ -490,7 +531,68 @@ export class MovementControlService {
       message: describeComparison(dataset, report),
     };
     if (report.ranked.length > top) summary.truncated = true;
+    if (quarantine) {
+      const outliers = report.ranked.filter((c) => c.outlier);
+      const limit = Math.floor(report.episodes * maxFraction);
+      if (outliers.length === 0) {
+        summary.quarantine = { quarantined: [] };
+      } else if (outliers.length > limit) {
+        summary.quarantine = {
+          quarantined: [],
+          skipped:
+            `${outliers.length}/${report.episodes} flagged exceeds maxQuarantineFraction ${maxFraction} ` +
+            "(dataset may be mislabeled or bimodal; inspect before quarantining)",
+        };
+      } else {
+        const result = await this.store.quarantine(
+          dataset,
+          outliers.map((c) => ({
+            id: c.episodeId,
+            reasons: c.reasons.length > 0 ? c.reasons : ["outlier"],
+            ...(c.worst ? { worst: c.worst } : {}),
+          })),
+        );
+        summary.quarantine = { quarantined: result.quarantined };
+      }
+      summary.message += summary.quarantine.skipped
+        ? ` Quarantine skipped: ${summary.quarantine.skipped}.`
+        : ` Quarantined ${summary.quarantine.quarantined.length}.`;
+    }
     return summary;
+  }
+
+  private async listQuarantine(params: Params): Promise<MovementQuarantineListResult> {
+    const dataset = optionalString(params, "dataset");
+    const labels =
+      dataset !== undefined ? [dataset] : (await this.store.listQuarantine()).map((summary) => summary.label);
+    const datasets: MovementQuarantineListResult["datasets"] = [];
+    for (const label of labels) {
+      const episodes = await this.store.readQuarantined(label);
+      if (episodes.length === 0) continue;
+      datasets.push({
+        label,
+        episodes: episodes.map((e) => ({ id: e.id, createdAt: e.createdAt, ...(e.quarantine ? { mark: e.quarantine } : {}) })),
+      });
+    }
+    return { datasets, total: datasets.reduce((n, d) => n + d.episodes.length, 0) };
+  }
+
+  private async restoreQuarantine(params: Params): Promise<MovementQuarantineRestoreSummary> {
+    const dataset = requiredString(params, "dataset");
+    const ids = optionalStringArray(params, "episodes");
+    if (ids && ids.length === 0) throw new MovementControlError("INVALID_REQUEST", "episodes must not be empty when given");
+    if ((await this.store.readQuarantined(dataset)).length === 0) {
+      throw new MovementControlError("NOT_FOUND", `nothing quarantined for ${dataset}`);
+    }
+    const result = await this.store.restoreQuarantined(dataset, ids);
+    const extra = [
+      result.rejected.length > 0 ? `${result.rejected.length} kept (consent no longer active)` : "",
+      result.missing.length > 0 ? `${result.missing.length} not found` : "",
+    ].filter(Boolean);
+    return {
+      ...result,
+      message: `${dataset}: restored ${result.restored.length} demonstration(s) to training${extra.length ? `; ${extra.join(", ")}` : ""}.`,
+    };
   }
 
   private async replay(params: Params): Promise<MovementReplaySummary> {
@@ -749,7 +851,9 @@ export function describeTraining(record: MovementPromotionRecord): string {
         .join(", ")}.`
     : "";
   const warn = record.regressed ? " WARNING: regressed vs previous model." : "";
-  return `${record.name}: ${record.winner.kind} selected (${record.reason}) on ${record.episodes} episodes / ${record.labels.length} labels${err}.${routes}${warn}`;
+  const held = record.quarantined ? Object.values(record.quarantined).reduce((n, c) => n + c, 0) : 0;
+  const quarantined = held > 0 ? ` ${held} quarantined demonstration(s) excluded.` : "";
+  return `${record.name}: ${record.winner.kind} selected (${record.reason}) on ${record.episodes} episodes / ${record.labels.length} labels${err}.${routes}${quarantined}${warn}`;
 }
 
 export function describeReplay(summary: MovementReplaySummary): string {

@@ -29,6 +29,8 @@ import {
   MovementControlError,
   type MovementCompareSummary,
   type MovementControlService,
+  type MovementQuarantineListResult,
+  type MovementQuarantineRestoreSummary,
   type MovementReplaySummary,
   type MovementTrainSummary,
 } from "../movement/control.js";
@@ -99,6 +101,8 @@ export interface ControlPlaneResultMap {
   "movement.replay": MovementReplaySummary;
   "movement.compare": MovementCompareSummary;
   "movement.plan": DemonstrationPlan;
+  "movement.quarantine.list": MovementQuarantineListResult;
+  "movement.quarantine.restore": MovementQuarantineRestoreSummary;
   "cron.list": Awaited<ReturnType<OperatorCronService["listJobs"]>>;
   "cron.create": Awaited<ReturnType<OperatorCronService["createJob"]>>;
   "cron.runs": Awaited<ReturnType<OperatorCronService["listRuns"]>>;

@@ -559,6 +559,7 @@ export type {
   MovementEpisode,
   MovementEvent,
   MovementEventType,
+  MovementQuarantineMark,
   Point as MovementPoint,
   PointerButton,
   ScreenSize as MovementScreenSize,
@@ -637,6 +638,10 @@ export type {
   MovementPromotionRecordShape,
   MovementPurgeResult,
   PurgeInactiveOptions,
+  QuarantineRequest,
+  QuarantineResult,
+  QuarantineSummary,
+  RestoreQuarantineResult,
   RevocableConsentStore,
   SerializableMovementModel,
 } from "./movement/store.js";
@@ -1043,6 +1048,8 @@ export type {
 export type {
   MovementCompareSummary,
   MovementControlServiceOptions,
+  MovementQuarantineListResult,
+  MovementQuarantineRestoreSummary,
   MovementReplaySummary,
   MovementTrainSummary,
 } from "./movement/control.js";

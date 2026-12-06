@@ -299,6 +299,11 @@ export type MovementPromotionRecord = {
    * runs, so this is a warning signal, not a hard failure.
    */
   regressed: boolean;
+  /**
+   * Quarantined demonstrations per trained label that were excluded from this
+   * run (see `FileMovementDatasetStore.quarantine`). Absent when none were.
+   */
+  quarantined?: Record<string, number>;
 };
 
 export type TrainAndPromoteOptions = {
@@ -386,6 +391,7 @@ export async function trainAndPromoteMovementModel(
     model.train(episodes);
   }
   const modelPath = await store.saveModel(options.name, model);
+  const quarantined = await store.quarantineCounts(labels);
 
   const winnerScore = scores.find((s) => s.name === decision.winner.name);
   const previousScore = previous?.scores.find((s) => s.name === previous.winner.name);
@@ -422,6 +428,7 @@ export async function trainAndPromoteMovementModel(
         }
       : {}),
     regressed,
+    ...(Object.keys(quarantined).length > 0 ? { quarantined } : {}),
   };
   const recordPath = await store.savePromotionRecord(options.name, record);
   return { record, model, modelPath, recordPath };

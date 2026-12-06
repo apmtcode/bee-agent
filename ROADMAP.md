@@ -434,13 +434,22 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       outlier recordings (default 4σ); with `model`, each demo is diffed
       against a generation for its endpoints (DTW path distance + the
       generation's own z-scores vs the model profile). Read-only; `top` cap.
-- [ ] **Outlier quarantine loop**: `movement.compare { quarantine: true }`
-      moves flagged episodes to `<label>.quarantine.jsonl` (keeps consent
-      provenance, still purged on revoke); `movement.train` ignores them;
-      `movement.quarantine.list/restore` undo it. Record in the promotion
-      record how many quarantined episodes were excluded, and re-run
-      `movement.compare` automatically after each recording session so bad
-      gestures never reach a training run silently.
+- [x] **Outlier quarantine loop** (run 54): `movement.compare { quarantine: true }`
+      moves flagged episodes to `<root>/quarantine/<stem>.jsonl` (provenance
+      kept; purge-on-revoke, `prune` retention and `provenance` cover it);
+      training ignores them; the promotion record and `movement.train` report
+      `quarantined` per label; `movement.quarantine.list/restore` undo it
+      (restore refused for inactive grants). A `maxQuarantineFraction` cap
+      (default 0.3) refuses to act on a dataset that looks wholesale abnormal.
+- [ ] **Hygiene on record stop**: `movement.record.stop { hygiene: "report" |
+      "quarantine" }` scores only the session's *new* episodes against a
+      profile fitted on the pre-existing ones (a fresh session can't drag the
+      profile toward its own glitches) and returns/applies the report per
+      dataset. This closes the "re-run compare after each recording" half of
+      the quarantine loop.
+- [ ] **Quarantine expiry**: quarantined episodes older than N days
+      (`quarantineRetainDays`, shorter than `retainRawDays`) are purged by
+      `prune`, so set-aside data doesn't linger just because nobody reviewed it.
 - [x] **Demonstration quota planner** (`movement.plan`, run 51,
       `movement/plan.ts`): per-label coverage target (folds × minPerFold,
       ≥3 for plausibility). Uncertain winners (best two kinds within CV

@@ -47,6 +47,20 @@ export type MovementEpisode = {
    * data it authorized (`purgeByGrant`). Optional for backward compatibility.
    */
   consentGrantId?: string;
+  /**
+   * Present only on episodes held in a label's quarantine file
+   * (`FileMovementDatasetStore.quarantine`): why and when the demonstration
+   * was set aside. Quarantined episodes never reach training; restoring one
+   * strips this mark.
+   */
+  quarantine?: MovementQuarantineMark;
+};
+
+export type MovementQuarantineMark = {
+  at: string;
+  reasons: string[];
+  /** Worst plausibility feature at quarantine time, if scored. */
+  worst?: { feature: string; score: number };
 };
 
 const POINTER_TYPES = new Set<MovementEventType>(["pointer.move", "pointer.down", "pointer.up", "scroll"]);
@@ -127,6 +141,18 @@ export function validateMovementEpisode(value: unknown): string[] {
     (typeof episode.consentGrantId !== "string" || episode.consentGrantId.length === 0)
   ) {
     errors.push("consentGrantId must be a non-empty string when present");
+  }
+  if (episode.quarantine !== undefined) {
+    const mark = episode.quarantine as Record<string, unknown> | null;
+    if (
+      !mark ||
+      typeof mark !== "object" ||
+      typeof mark.at !== "string" ||
+      !Array.isArray(mark.reasons) ||
+      mark.reasons.some((reason) => typeof reason !== "string")
+    ) {
+      errors.push("quarantine must be { at: string, reasons: string[] } when present");
+    }
   }
   const screen = episode.screen as Record<string, unknown> | undefined;
   if (!screen || !isFiniteNumber(screen.width) || !isFiniteNumber(screen.height)) {
