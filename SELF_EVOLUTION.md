@@ -6,6 +6,60 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-06 (run 60, local): ensemble disagreement as a replay confidence gate (`movement/confidence.ts`)
+
+**Audited:** the residual MLP shipped in run 59 and the `movement.replay`
+model path in `control.ts`. A learned model happily generated (and could
+actuate) paths for requests nowhere near its demonstrations, such as a
+direction the user never recorded. The plausibility gate only checks
+kinematics, not whether the model had any evidence for the request.
+
+**Changed (additive):**
+- `MlpMovementModel({ ensemble: K })` (1–16, default 1) fits K residual nets
+  per label. Member 0 sees every demonstration and alone drives `generate`,
+  so turning the ensemble on never changes output. Members 2..K are
+  **bagged** (seeded bootstrap resamples). A first try with seed-only
+  diversity gave members that agreed everywhere (~0.0004 spread both inside
+  and outside the data), which made it useless as an OOD signal. Bagging
+  separates them: 0.003–0.007 inside vs ~0.042 outside.
+- Each net stores `zMin`/`zMax` (training input range) and
+  `spreadCalibration` (in-sample p50/p95/max). New `uncertainty(request)`
+  returns `spread` (chord fractions + px), `durationLogSpread`, `spreadRatio`
+  (÷ floored p95), and `extrapolation` (σ outside the demonstrated range)
+  with the offending feature. Baseline-only labels report `baseline-only`.
+  Artifacts round-trip, pre-ensemble artifacts still load (single-net), and
+  corrupt members or ranges are rejected.
+- `assessMovementConfidence` / `movementUncertainty` (follows mixture routes
+  via the new `MixtureMovementModel.modelFor`). Defaults: refuse when
+  `spreadRatio > 1.25` or `extrapolation > 1σ`. Models without an estimate
+  are `supported: false` and pass, so the gate only adds refusals where it
+  has evidence.
+- `movement.replay` (model source) refuses low-confidence requests with
+  INVALID_REQUEST naming the reasons, unless `allowUncertain: true`.
+  `maxSpreadRatio` / `maxExtrapolation` are per call. The summary gains
+  `confidence`, and the message notes ok or "LOW confidence accepted".
+  Confidence options are rejected on dataset replay. `movement.generate`
+  returns `confidence`, typed as `MovementGenerateSummary` in
+  `ControlPlaneResultMap`.
+- New candidate `"mlp-ensemble"` (`MLP_ENSEMBLE_MOVEMENT_CANDIDATE`, K=5) for
+  `movement.train { candidates }`. `RegressionOutputAdjuster` now receives
+  `chord`.
+
+**Test results:** new `mlp-confidence.test.ts` (10 tests). On demos covering
+0°–120°, a 240° request has 16× the in-distribution spread, ratio 1.41, and
+is 2.4σ outside the `sin` range, so it is refused. The 60° request has ratio
+0.09 and passes. `npm run build` ✅, `npm test` ✅ **815/815** (91 files),
+`tsc -p tsconfig.src.json` clean.
+
+**New idea (ROADMAP):** *Uncertainty-driven demonstration requests.* Every
+refused request is exactly the evidence the model lacks. Log refusals
+(label, direction bin, distance bin) and have `planDemonstrations` turn them
+into targeted quotas, e.g. "record 3 drags toward ~240°, 250–400 px". The
+next retrain then closes the hole that caused the refusal: active learning
+from the safety gate.
+
+---
+
 ## 2026-12-06 (run 59, local): movement model #3 — residual MLP (`movement/mlp-model.ts`)
 
 **Audited:** the movement learning stack (`regression-model.ts`, `promotion.ts`,

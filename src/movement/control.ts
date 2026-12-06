@@ -1,3 +1,4 @@
+import { assessMovementConfidence, type MovementConfidence } from "./confidence.js";
 import {
   createActuationStack,
   guardedReplay,
@@ -134,6 +135,8 @@ export type MovementReplaySummary = {
   replay: ReplayResult;
   governor: GovernorStats;
   plausibility: { plausible: true; worst?: { feature: PlausibilityFeature; score: number }; skipped?: true };
+  /** Model replays whose model can estimate uncertainty: the confidence gate's verdict. */
+  confidence?: MovementConfidence;
   release: SafeActuatorReleaseReport;
   /** Live replay with a `FileAuditSink`: where the records went and the chain state around the replay. */
   audit?: MovementReplayAudit;
@@ -154,6 +157,15 @@ export type MovementReplayAudit = {
   anchorError?: string;
   /** Pre-flight verification, when it ran. */
   preflight?: { lines: number; anchored: boolean; unanchoredLines?: number };
+};
+
+export type MovementGenerateSummary = {
+  model: string;
+  kind: string;
+  dryRun: true;
+  episode: MovementEpisode;
+  /** Present when the model can estimate per-request uncertainty. */
+  confidence?: MovementConfidence;
 };
 
 export type MovementAuditTailSummary = AuditTailResult & { dir: string };
@@ -636,12 +648,16 @@ export class MovementControlService {
     };
   }
 
-  private async generate(params: Params): Promise<{ model: string; kind: string; dryRun: true; episode: MovementEpisode }> {
-    const { name, model, episode } = await this.generateEpisode(params);
-    return { model: name, kind: model.kind, dryRun: true, episode };
+  private async generate(params: Params): Promise<MovementGenerateSummary> {
+    const { name, model, episode, confidence } = await this.generateEpisode(params);
+    return { model: name, kind: model.kind, dryRun: true, episode, ...(confidence.supported ? { confidence } : {}) };
   }
 
-  private async generateEpisode(params: Params): Promise<{ name: string; model: MovementModel; episode: MovementEpisode }> {
+  private async generateEpisode(
+    params: Params,
+  ): Promise<{ name: string; model: MovementModel; episode: MovementEpisode; confidence: MovementConfidence }> {
+    const maxSpreadRatio = optionalPositive(params, "maxSpreadRatio");
+    const maxExtrapolation = optionalPositive(params, "maxExtrapolation");
     const name = validModelName(this.store, requiredString(params, "model"));
     const label = requiredString(params, "label");
     const model: MovementModel | undefined = await this.store.loadAnyModel(name);
@@ -657,7 +673,12 @@ export class MovementControlService {
     const end = optionalPoint(params, "end");
     if (start) request.start = start;
     if (end) request.end = end;
-    return { name, model, episode: model.generate(request) };
+    const episode = model.generate(request);
+    const confidence = assessMovementConfidence(model, request, {
+      ...(maxSpreadRatio !== undefined ? { maxSpreadRatio } : {}),
+      ...(maxExtrapolation !== undefined ? { maxExtrapolation } : {}),
+    });
+    return { name, model, episode, confidence };
   }
 
   /**
@@ -831,7 +852,7 @@ export class MovementControlService {
       if (!dryRun) this.liveReplayActive = false;
       throw error;
     }
-    const { name, kind, episode, profile: plausibility, source } = resolved;
+    const { name, kind, episode, profile: plausibility, source, confidence } = resolved;
 
     // Dry-run runs on a virtual clock: instant, deterministic, and the governor
     // still sees the episode's real timing.
@@ -903,6 +924,7 @@ export class MovementControlService {
       replay: result.replay,
       governor: result.governor,
       plausibility: { plausible: true, ...(worst ? { worst } : {}), ...(plausibility ? {} : { skipped: true as const }) },
+      ...(confidence ? { confidence } : {}),
       release,
       ...(audit ? { audit } : {}),
       message: "",
@@ -1016,9 +1038,11 @@ export class MovementControlService {
     episode: MovementEpisode;
     profile: PlausibilityProfile | undefined;
     source: MovementReplaySource;
+    confidence?: MovementConfidence;
   }> {
     const dataset = optionalString(params, "dataset");
     const skip = optionalBoolean(params, "skipPlausibility") ?? false;
+    const allowUncertain = optionalBoolean(params, "allowUncertain") ?? false;
     if (dataset === undefined) {
       if (params?.episode !== undefined) {
         throw new MovementControlError("INVALID_REQUEST", "episode requires dataset (the demonstration's label)");
@@ -1029,12 +1053,31 @@ export class MovementControlService {
           "skipPlausibility is only allowed when replaying a stored human demonstration (dataset + episode)",
         );
       }
-      const { name, model, episode } = await this.generateEpisode(params);
+      const { name, model, episode, confidence } = await this.generateEpisode(params);
+      if (!confidence.confident && !allowUncertain) {
+        throw new MovementControlError(
+          "INVALID_REQUEST",
+          `replay refused: model ${name} is not confident about this request — ${confidence.reasons.join("; ")} ` +
+            `(record demonstrations covering it, or pass allowUncertain: true)`,
+        );
+      }
       const profile = await this.store.loadPlausibilityProfile(name);
       if (!profile) {
         throw new MovementControlError("INVALID_REQUEST", `no plausibility profile for model ${name}; run movement.train first`);
       }
-      return { name, kind: model.kind, episode, profile, source: { kind: "model", model: name } };
+      return {
+        name,
+        kind: model.kind,
+        episode,
+        profile,
+        source: { kind: "model", model: name },
+        ...(confidence.supported ? { confidence } : {}),
+      };
+    }
+    for (const key of ["allowUncertain", "maxSpreadRatio", "maxExtrapolation"] as const) {
+      if (params?.[key] !== undefined) {
+        throw new MovementControlError("INVALID_REQUEST", `${key} only applies to model replay (model + label)`);
+      }
     }
 
     for (const key of ["label", "start", "end"] as const) {
@@ -1172,7 +1215,13 @@ export function describeReplay(summary: MovementReplaySummary): string {
         : a.preflight
           ? "; audit chain verified"
           : "";
-  return `${subject} ${mode} [${summary.profile}]: ${summary.replay.performed} events over ${Math.round(summary.replay.sleptMs)}ms${adjusted}${cut}${worst}${gate}${auditNote}.`;
+  const c = summary.confidence;
+  const confidenceNote = !c?.uncertainty
+    ? ""
+    : c.confident
+      ? `; confidence ok (${c.uncertainty.source}${c.uncertainty.spreadRatio !== undefined ? `, spread ${c.uncertainty.spreadRatio.toFixed(2)}×` : ""})`
+      : `; LOW confidence accepted (allowUncertain): ${c.reasons.join("; ")}`;
+  return `${subject} ${mode} [${summary.profile}]: ${summary.replay.performed} events over ${Math.round(summary.replay.sleptMs)}ms${adjusted}${cut}${worst}${gate}${confidenceNote}${auditNote}.`;
 }
 
 function validModelName(store: FileMovementDatasetStore, name: string): string {

@@ -90,7 +90,14 @@ export type RegressionFitHook = (fit: {
 }) => void;
 
 /** Post-processes the raw ridge output vector before it becomes a path. */
-export type RegressionOutputAdjuster = (fit: { label: string; inPlace: boolean; phi: number[]; out: number[] }) => number[];
+export type RegressionOutputAdjuster = (fit: {
+  label: string;
+  inPlace: boolean;
+  phi: number[];
+  out: number[];
+  /** Requested start→end distance in px (0 for in-place labels' effective chord). */
+  chord: number;
+}) => number[];
 
 export type RegressionTrainingReport = MovementTrainingReport & {
   fits: Array<{ label: string; features: number; trainingRmse: number }>;
@@ -310,7 +317,7 @@ export class RegressionMovementModel implements MovementModel {
     }
     const phi = features(chord, head.refChord, dx, dy, head.inPlace);
     const raw = predict(head.weights, phi);
-    const out = adjust ? adjust({ label: head.label, inPlace: head.inPlace, phi, out: raw }) : raw;
+    const out = adjust ? adjust({ label: head.label, inPlace: head.inPlace, phi, out: raw, chord }) : raw;
     const n = this.points;
     const grid = Array.from({ length: n }, (_, i) => ({ u: out[i]!, v: out[n + i]! }));
     if (!head.inPlace) {

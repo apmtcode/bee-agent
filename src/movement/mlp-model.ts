@@ -42,6 +42,54 @@ export type MlpMovementModelOptions = {
   lambda?: number;
   /** Samples per canonical path. Default 32. */
   points?: number;
+  /**
+   * Residual nets fitted per label with different seeds (1–16). Default 1.
+   * With K ≥ 2 the prediction is the members' mean and their disagreement is
+   * a per-request uncertainty (`uncertainty()`), calibrated on the training
+   * inputs — an out-of-distribution detector for actuation.
+   */
+  ensemble?: number;
+};
+
+/** Weights of one residual net. */
+export type MlpWeights = {
+  /** hidden × inputs */
+  w1: number[][];
+  b1: number[];
+  /** outputs × hidden */
+  w2: number[][];
+  b2: number[];
+};
+
+/** In-sample ensemble spread (canonical path units) over the training inputs. */
+export type MlpSpreadCalibration = { p50: number; p95: number; max: number };
+
+/** Names of the standardised net inputs (φ without the bias). */
+export const MLP_INPUT_FEATURES = ["logDistance", "cos", "sin", "cos2", "sin2"] as const;
+
+/**
+ * How unsure the model is about one request.
+ * - `spread`: RMS standard deviation of the ensemble members' path outputs, in
+ *   chord fractions (× chord = `spreadPx`); 0 with a single net.
+ * - `spreadRatio`: spread ÷ the label's in-sample p95 spread (floored), when
+ *   the label has an ensemble. ≫ 1 means the members disagree far more than
+ *   they did anywhere on the demonstrations.
+ * - `extrapolation`: how far (in training standard deviations) the request's
+ *   features lie outside the range the demonstrations covered; 0 inside.
+ */
+export type MovementUncertainty = {
+  label: string;
+  source: "ensemble" | "single-net" | "baseline-only";
+  members: number;
+  spread: number;
+  spreadPx: number;
+  /** Std-dev of the members' ln(duration) predictions. */
+  durationLogSpread: number;
+  spreadRatio?: number;
+  extrapolation: number;
+  /** Feature that extrapolates most (when `extrapolation` > 0). */
+  feature?: string;
+  calibration?: MlpSpreadCalibration;
 };
 
 export type MlpNet = {
@@ -57,21 +105,42 @@ export type MlpNet = {
   /** outputs × hidden */
   w2: number[][];
   b2: number[];
+  /**
+   * Extra ensemble members (bagged, seeds 2..K). They only measure
+   * uncertainty: the prediction is always the full-data net above, so turning
+   * the ensemble on never changes what is generated.
+   */
+  members?: MlpWeights[];
+  /** Per-feature range of the standardised training inputs. */
+  zMin?: number[];
+  zMax?: number[];
+  /** In-sample member disagreement (only with members). */
+  spreadCalibration?: MlpSpreadCalibration;
   /** Training RMSE over all outputs before (ridge only) and after the residual net. */
   baselineRmse: number;
   trainingRmse: number;
 };
 
+type CoreOptions = Required<Omit<MlpMovementModelOptions, "lambda" | "points" | "ensemble">> & { ensemble?: number };
+
 export type SerializedMlpModel = {
   kind: "mlp";
   version: typeof MOVEMENT_DATASET_VERSION;
-  options: Required<Omit<MlpMovementModelOptions, "lambda" | "points">>;
+  options: CoreOptions;
   base: SerializedRegressionModel;
   nets: MlpNet[];
 };
 
 export type MlpTrainingReport = RegressionTrainingReport & {
-  nets: Array<{ label: string; demonstrations: number; baselineRmse: number; trainingRmse: number }>;
+  nets: Array<{
+    label: string;
+    demonstrations: number;
+    baselineRmse: number;
+    trainingRmse: number;
+    /** Ensemble members fitted for the label. */
+    members: number;
+    spreadCalibration?: MlpSpreadCalibration;
+  }>;
   /** Labels served by the ridge baseline alone, with the reason. */
   baselineOnly: Array<{ label: string; reason: "in-place" | "too-few-demonstrations" }>;
 };
@@ -86,6 +155,12 @@ function prng(seed: number): () => number {
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
+}
+
+/** Seeded bootstrap resample of row indices (with replacement). */
+function bootstrapRows(n: number, seed: number): number[] {
+  const rand = prng(seed ^ 0x9e3779b9);
+  return Array.from({ length: n }, () => Math.min(n - 1, Math.floor(rand() * n)));
 }
 
 function rms(values: number[][]): number {
@@ -104,6 +179,39 @@ function forward(net: Pick<MlpNet, "w1" | "b1" | "w2" | "b2">, z: number[]): { h
   const o = net.w2.map((row, k) => row.reduce((s, w, j) => s + w * h[j]!, net.b2[k]!));
   return { h, o };
 }
+
+/** Every member's scaled residual output for standardised input `z`. */
+function memberOutputs(net: MlpNet, z: number[]): number[][] {
+  const all: MlpWeights[] = [net, ...(net.members ?? [])];
+  return all.map((w) => forward(w, z).o.map((v) => net.scale * v));
+}
+
+function meanRows(rows: number[][]): number[] {
+  const out = new Array<number>(rows[0]!.length).fill(0);
+  for (const row of rows) for (let k = 0; k < row.length; k += 1) out[k] = out[k]! + row[k]! / rows.length;
+  return out;
+}
+
+/** RMS over the first `pathOutputs` outputs of the across-member std-dev, plus the last output's std-dev. */
+function memberSpread(rows: number[][], pathOutputs: number): { spread: number; last: number } {
+  if (rows.length < 2) return { spread: 0, last: 0 };
+  const mean = meanRows(rows);
+  const variance = (k: number) => rows.reduce((s, row) => s + (row[k]! - mean[k]!) ** 2, 0) / rows.length;
+  let sum = 0;
+  for (let k = 0; k < pathOutputs; k += 1) sum += variance(k);
+  return { spread: Math.sqrt(sum / pathOutputs), last: Math.sqrt(variance(mean.length - 1)) };
+}
+
+function quantile(sorted: number[], q: number): number {
+  if (sorted.length === 0) return 0;
+  const x = q * (sorted.length - 1);
+  const i = Math.floor(x);
+  const j = Math.min(sorted.length - 1, i + 1);
+  return sorted[i]! + (sorted[j]! - sorted[i]!) * (x - i);
+}
+
+/** Smallest spread the ratio is taken against (chord fractions) so near-identical members don't explode it. */
+export const MIN_CALIBRATED_SPREAD = 0.002;
 
 function standardise(input: number[], mean: number[], std: number[]): number[] {
   return input.map((v, i) => (v - mean[i]!) / std[i]!);
@@ -193,7 +301,12 @@ const DEFAULTS: Required<Omit<MlpMovementModelOptions, "lambda" | "points">> = {
   weightDecay: 1e-3,
   minDemonstrations: 6,
   seed: 1,
+  ensemble: 1,
 };
+
+const MAX_ENSEMBLE = 16;
+/** Seed offset between ensemble members (a prime, so member seeds never collide across labels). */
+const MEMBER_SEED_STRIDE = 7919;
 
 function positiveInt(value: number | undefined, fallback: number): number {
   return value !== undefined && Number.isFinite(value) && value >= 1 ? Math.floor(value) : fallback;
@@ -208,6 +321,7 @@ export class MlpMovementModel implements MovementModel {
   private base: RegressionMovementModel;
   private nets = new Map<string, MlpNet>();
   private readonly options: Required<Omit<MlpMovementModelOptions, "lambda" | "points">>;
+  private readonly pathOutputs: number;
   private readonly baseOptions: { lambda?: number; points?: number };
 
   constructor(options: MlpMovementModelOptions = {}) {
@@ -218,12 +332,14 @@ export class MlpMovementModel implements MovementModel {
       weightDecay: nonNegative(options.weightDecay, DEFAULTS.weightDecay),
       minDemonstrations: positiveInt(options.minDemonstrations, DEFAULTS.minDemonstrations),
       seed: Number.isFinite(options.seed) ? Math.floor(options.seed!) : DEFAULTS.seed,
+      ensemble: Math.min(MAX_ENSEMBLE, positiveInt(options.ensemble, DEFAULTS.ensemble)),
     };
     this.baseOptions = {
       ...(options.lambda !== undefined ? { lambda: options.lambda } : {}),
       ...(options.points !== undefined ? { points: options.points } : {}),
     };
     this.base = new RegressionMovementModel(this.baseOptions);
+    this.pathOutputs = 2 * this.base.toJSON().points;
   }
 
   train(episodes: MovementEpisode[]): MlpTrainingReport {
@@ -254,27 +370,52 @@ export class MlpMovementModel implements MovementModel {
       const baselineRmse = rms(residuals);
       const scale = Math.max(baselineRmse, 1e-6);
       const zs = inputs.map((row) => standardise(row, inputMean, inputStd));
-      const fitted = fitResidualNet(
-        zs,
-        residuals.map((row) => row.map((v) => v / scale)),
-        { ...this.options, seed: this.options.seed + nets.length },
-      );
-      const after = zs.map((z, r) => {
-        const { o } = forward(fitted, z);
-        return residuals[r]!.map((v, k) => v - scale * o[k]!);
+      const scaled = residuals.map((row) => row.map((v) => v / scale));
+      // Member 0 sees every demonstration; the others are bagged (bootstrap
+      // resamples), so they disagree where the demonstrations are thin.
+      const fits = Array.from({ length: this.options.ensemble }, (_, m) => {
+        const seed = this.options.seed + nets.length + m * MEMBER_SEED_STRIDE;
+        const rows = m === 0 ? zs.map((_, r) => r) : bootstrapRows(zs.length, seed);
+        return fitResidualNet(
+          rows.map((r) => zs[r]!),
+          rows.map((r) => scaled[r]!),
+          { ...this.options, seed },
+        );
       });
+      const width2 = zs[0]!.length;
       const net: MlpNet = {
         label,
         demonstrations: x.length,
         inputMean,
         inputStd,
         scale,
-        ...fitted,
+        ...fits[0]!,
+        ...(fits.length > 1 ? { members: fits.slice(1) } : {}),
+        zMin: Array.from({ length: width2 }, (_, i) => Math.min(...zs.map((z) => z[i]!))),
+        zMax: Array.from({ length: width2 }, (_, i) => Math.max(...zs.map((z) => z[i]!))),
         baselineRmse,
-        trainingRmse: rms(after),
+        trainingRmse: 0,
       };
+      const spreads: number[] = [];
+      const after = zs.map((z, r) => {
+        spreads.push(memberSpread(memberOutputs(net, z), this.pathOutputs).spread);
+        const { o } = forward(net, z);
+        return residuals[r]!.map((v, k) => v - scale * o[k]!);
+      });
+      net.trainingRmse = rms(after);
+      if (fits.length > 1) {
+        spreads.sort((a, b) => a - b);
+        net.spreadCalibration = { p50: quantile(spreads, 0.5), p95: quantile(spreads, 0.95), max: spreads[spreads.length - 1]! };
+      }
       this.nets.set(label, net);
-      nets.push({ label, demonstrations: net.demonstrations, baselineRmse, trainingRmse: net.trainingRmse });
+      nets.push({
+        label,
+        demonstrations: net.demonstrations,
+        baselineRmse,
+        trainingRmse: net.trainingRmse,
+        members: fits.length,
+        ...(net.spreadCalibration ? { spreadCalibration: net.spreadCalibration } : {}),
+      });
     });
     return { ...report, nets, baselineOnly };
   }
@@ -296,6 +437,50 @@ export class MlpMovementModel implements MovementModel {
       return out.map((v, k) => v + net.scale * o[k]!);
     });
     return { ...episode, id: episode.id.replace(/^gen-reg-/, "gen-mlp-") };
+  }
+
+  /**
+   * Per-request uncertainty: ensemble disagreement plus input-range
+   * extrapolation. Throws like `generate` on unknown labels / bad requests.
+   */
+  uncertainty(request: MovementGenerateRequest): MovementUncertainty {
+    let captured: { label: string; inPlace: boolean; phi: number[]; chord: number } | undefined;
+    this.base.generate(request, (fit) => {
+      captured = fit;
+      return fit.out;
+    });
+    const { label, inPlace, phi, chord } = captured!;
+    const net = this.nets.get(label);
+    if (!net || inPlace) {
+      return { label, source: "baseline-only", members: 0, spread: 0, spreadPx: 0, durationLogSpread: 0, extrapolation: 0 };
+    }
+    const z = standardise(phi.slice(1), net.inputMean, net.inputStd);
+    const outs = memberOutputs(net, z);
+    const { spread, last } = memberSpread(outs, this.pathOutputs);
+    let extrapolation = 0;
+    let feature: string | undefined;
+    if (net.zMin && net.zMax) {
+      z.forEach((v, i) => {
+        const beyond = Math.max(net.zMin![i]! - v, v - net.zMax![i]!, 0);
+        if (beyond > extrapolation) {
+          extrapolation = beyond;
+          feature = MLP_INPUT_FEATURES[i] ?? `f${i}`;
+        }
+      });
+    }
+    return {
+      label,
+      source: outs.length > 1 ? "ensemble" : "single-net",
+      members: outs.length,
+      spread,
+      spreadPx: spread * chord,
+      durationLogSpread: last,
+      ...(net.spreadCalibration
+        ? { spreadRatio: spread / Math.max(net.spreadCalibration.p95, MIN_CALIBRATED_SPREAD), calibration: net.spreadCalibration }
+        : {}),
+      extrapolation,
+      ...(feature ? { feature } : {}),
+    };
   }
 
   toJSON(): SerializedMlpModel {
@@ -330,7 +515,17 @@ export class MlpMovementModel implements MovementModel {
         net.w2.length === outputs &&
         net.b2.length === outputs &&
         net.w2.every((row) => row.length === hidden) &&
-        [net.w1, net.w2].every((m) => m.every((row) => row.every(Number.isFinite)));
+        [net.w1, net.w2].every((m) => m.every((row) => row.every(Number.isFinite))) &&
+        (net.members ?? []).every(
+          (m) =>
+            m.w1.length === hidden &&
+            m.b1.length === hidden &&
+            m.w1.every((row) => row.length === inputs && row.every(Number.isFinite)) &&
+            m.w2.length === outputs &&
+            m.b2.length === outputs &&
+            m.w2.every((row) => row.length === hidden && row.every(Number.isFinite)),
+        ) &&
+        [net.zMin, net.zMax].every((r) => r === undefined || (r.length === inputs && r.every(Number.isFinite)));
       if (!ok) throw new Error(`corrupt mlp head: ${net.label}`);
       model.nets.set(net.label, net);
     }

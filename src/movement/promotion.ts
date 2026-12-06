@@ -63,11 +63,22 @@ export const MLP_MOVEMENT_CANDIDATE: MovementCandidate = Object.freeze({
   create: () => new MlpMovementModel(),
 });
 
+/**
+ * Residual MLP with a 5-member bagged ensemble: generates exactly like "mlp"
+ * but can report per-request uncertainty, so `movement.replay` refuses
+ * requests far outside the demonstrations. ~5× the MLP's training time.
+ */
+export const MLP_ENSEMBLE_MOVEMENT_CANDIDATE: MovementCandidate = Object.freeze({
+  name: "mlp-ensemble",
+  create: () => new MlpMovementModel({ ensemble: 5 }),
+});
+
 /** Every built-in candidate by name; `movement.train { candidates }` selects from these. */
 export const MOVEMENT_CANDIDATE_REGISTRY: Readonly<Record<string, MovementCandidate>> = Object.freeze({
   template: DEFAULT_MOVEMENT_CANDIDATES[0]!,
   regression: DEFAULT_MOVEMENT_CANDIDATES[1]!,
   mlp: MLP_MOVEMENT_CANDIDATE,
+  "mlp-ensemble": MLP_ENSEMBLE_MOVEMENT_CANDIDATE,
 });
 
 /**

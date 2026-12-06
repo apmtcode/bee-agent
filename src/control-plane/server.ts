@@ -33,6 +33,7 @@ import {
   type MovementControlService,
   type MovementQuarantineListResult,
   type MovementQuarantineRestoreSummary,
+  type MovementGenerateSummary,
   type MovementReplaySummary,
   type MovementTrainSummary,
 } from "../movement/control.js";
@@ -112,6 +113,7 @@ export interface ControlPlaneResultMap {
   "movement.record.stop": MovementRecordingStopSummary;
   "movement.train": MovementTrainSummary;
   "movement.replay": MovementReplaySummary;
+  "movement.generate": MovementGenerateSummary;
   "movement.compare": MovementCompareSummary;
   "movement.plan": DemonstrationPlan;
   "movement.quarantine.list": MovementQuarantineListResult;

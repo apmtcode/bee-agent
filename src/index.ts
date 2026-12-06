@@ -608,6 +608,7 @@ export {
 export {
   DEFAULT_MOVEMENT_CANDIDATES,
   MLP_MOVEMENT_CANDIDATE,
+  MLP_ENSEMBLE_MOVEMENT_CANDIDATE,
   MOVEMENT_CANDIDATE_REGISTRY,
   MOVEMENT_PROMOTION_RECORD_VERSION,
   resolveMovementCandidates,
@@ -619,7 +620,23 @@ export {
 } from "./movement/promotion.js";
 export { MixtureMovementModel } from "./movement/mixture-model.js";
 export { MlpMovementModel, fitResidualNet as fitMovementResidualNet } from "./movement/mlp-model.js";
-export type { MlpMovementModelOptions, MlpNet, MlpTrainingReport, SerializedMlpModel } from "./movement/mlp-model.js";
+export type {
+  MlpMovementModelOptions,
+  MlpNet,
+  MlpSpreadCalibration,
+  MlpTrainingReport,
+  MlpWeights,
+  MovementUncertainty,
+  SerializedMlpModel,
+} from "./movement/mlp-model.js";
+export { MLP_INPUT_FEATURES, MIN_CALIBRATED_SPREAD } from "./movement/mlp-model.js";
+export {
+  assessMovementConfidence,
+  movementUncertainty,
+  DEFAULT_MAX_SPREAD_RATIO,
+  DEFAULT_MAX_EXTRAPOLATION,
+} from "./movement/confidence.js";
+export type { MovementConfidence, MovementConfidenceOptions } from "./movement/confidence.js";
 export type { MixtureCandidateFactory, MixtureRoute, MixtureSubModel, SerializedMixtureModel } from "./movement/mixture-model.js";
 export type {
   CrossValidationOptions,
@@ -1137,6 +1154,7 @@ export type {
   MovementRecordingHygieneDataset,
   MovementRecordingStopSummary,
   MovementReplaySummary,
+  MovementGenerateSummary,
   MovementReplayAudit,
   MovementAuditTailSummary,
   MovementTrainSummary,

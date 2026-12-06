@@ -78,6 +78,11 @@ export class MixtureMovementModel implements MovementModel {
     return this.routes.get(label)?.candidate;
   }
 
+  /** Sub-model serving `label`, if trained (lets callers reach model-specific APIs such as `uncertainty`). */
+  modelFor(label: string): MixtureSubModel | undefined {
+    return this.routes.get(label)?.model;
+  }
+
   /** label → candidate name for every trained label. */
   routeTable(): Record<string, string> {
     return Object.fromEntries(this.labels().map((label) => [label, this.routes.get(label)!.candidate]));

@@ -582,12 +582,28 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
 - [ ] Add `"mlp"` to `DEFAULT_MOVEMENT_CANDIDATES` once CV training time is
       measured on a realistic dataset (budget: < 2 s for 200 demos); until then
       it is opt-in.
-- [ ] **Ensemble disagreement as uncertainty**: fit the residual MLP with K
-      seeds; the spread of their predicted canonical paths at a request is a
-      per-request confidence. `guardedReplay` refuses or forces plausibility
-      resampling when the spread exceeds a threshold calibrated on CV folds —
-      an out-of-distribution detector for requests outside the demonstrated
-      distance/direction hull.
+- [x] **Ensemble disagreement as uncertainty** — run 60
+      (`movement/confidence.ts`). Bagged K-member residual ensemble (member 0
+      alone generates, so output is unchanged), in-sample spread calibration +
+      input-range extrapolation, `assessMovementConfidence` (mixture-aware),
+      `movement.replay` refuses low-confidence model requests unless
+      `allowUncertain: true`; `"mlp-ensemble"` candidate.
+- [ ] **Out-of-bag calibration**: calibrate `spreadCalibration` on each
+      demonstration's out-of-bag members only (or on CV folds) instead of
+      in-sample, so the threshold reflects true held-out disagreement; then
+      tune `DEFAULT_MAX_SPREAD_RATIO` (1.25 today) from a refusal-rate target.
+- [ ] **Convex-hull extrapolation**: replace the per-feature box
+      (`zMin`/`zMax`) with distance to the demonstrations' convex hull (or
+      k-NN distance) in z-space. The box misses "corner" gaps such as
+      long + upward when only long-rightward and short-upward were recorded.
+- [ ] **Uncertainty-driven demonstration requests**: log every confidence
+      refusal (label, direction bin, distance bin) and have
+      `planDemonstrations` emit targeted quotas ("3 drags toward ~240°,
+      250–400 px"). Retraining then closes exactly the hole that caused the
+      refusal (active learning from the safety gate).
+- [ ] Ensemble uncertainty for the ridge model itself (bootstrap ridge
+      heads are cheap, closed form), so the default `regression` kind gets the
+      confidence gate too, not only `mlp-ensemble`.
 - [ ] GRU/sequence model over raw event streams (MLX export via
       `src/training`) for labels whose timing, not just path, is non-linear.
 - [ ] **Per-sample uncertainty**: keep the ridge residual covariance per head
