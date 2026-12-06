@@ -134,9 +134,11 @@ unchecked items are queued. Keep this richer than you found it each run.
       no-clobber Add, `checkWrite`/FileSafetyPolicy pre-check, hint windows
       that disambiguate only when exactly one occurrence resolves, Node
       adapter keeping CRLF + mode with atomic writes.
-- [ ] Expose `file.applyPatch` (V4A) as a control-plane RPC/tool next to
-      `file.edit`, sharing the `FileReadTracker` read-before-edit gate, and
-      advertise the format in the system prompt for codex-style models.
+- [x] Expose `file.applyPatch` (V4A) as a control-plane RPC next to
+      `file.edit`, sharing the `FileReadTracker` read-before-edit gate —
+      run 55 (`control-plane/file-tools.ts`, `phase: "read-gate"`).
+- [ ] Advertise the V4A format in the system prompt for codex-style models
+      and register `file.*` as orchestrator tools.
 - [ ] **Base-version rescue for stale hunks**: when a hunk fails against the
       current file, retry it against `git show HEAD:<path>` (the version the
       model most likely read); if it applies there, 3-way merge the result
@@ -150,9 +152,16 @@ unchecked items are queued. Keep this richer than you found it each run.
       `Agent` with a custom `connect.lookup` that returns only the
       pre-validated IPs (SNI/Host stay the original hostname). This removes the
       TOCTOU window the reference documents as unfixable at pre-flight level.
-- [ ] Expose `file.read` / `file.edit` as control-plane RPCs + orchestrator
-      tools (one shared `FileReadTracker` per session); render `diff` in the
-      CLI and gate fuzzy (`fuzzy: true`) edits behind approval in plan mode.
+- [x] Expose `file.read` / `file.edit` / `file.multiEdit` as control-plane
+      RPCs (one `FileReadTracker` per session, root + symlink confinement,
+      strategy ceiling) — run 55.
+- [ ] Render `diff` in the CLI and gate fuzzy (`fuzzy: true`) edits behind
+      approval in plan mode.
+- [ ] **Read-receipt leases**: tracker records expire after N turns / M
+      minutes; edits report `lease_expired`, and `file.read { verifyOnly:
+      true }` (sha + line count only) renews the lease when the bytes are
+      unchanged. This keeps long sessions from editing on a stale view of a
+      file without paying for full re-reads.
 - [x] **Edit journal + `file.undo`** (`shared/edit-journal.ts`) — run 53.
       Verifiable reverse line patches (no full-file backups), sha-gated
       undo/redo that refuses on drift and names the mismatched hunks,
@@ -161,11 +170,11 @@ unchecked items are queued. Keep this richer than you found it each run.
       before any write and roll back on failure, create/delete journaling,
       JSONL store that tolerates torn lines, `FileEditor.journal` →
       `journalId`.
-- [ ] Expose `file.undo` / `file.redo` / `file.history` as control-plane
+- [x] Expose `file.undo` / `file.redo` / `file.history` as control-plane
       RPCs (one `EditJournal` per session at
-      `<session>/edit-journal.jsonl`), wire `recordV4AChanges` into the
-      future `file.applyPatch` RPC, and add CLI `/undo`, which renders the
-      diff and the conflict hunks.
+      `<stateDir>/<session>/edit-journal.jsonl`), patches journaled as one
+      batch with format + mode captured — run 55.
+- [ ] CLI `/undo` rendering the diff and the conflict hunks.
 - [ ] **Checkpoint tags + `file.rewind`**: zero-change `checkpoint` marker
       entries at each user turn / tool batch; `file.rewind { toCheckpoint }`
       undoes every live entry after the marker as one verified batch. Paired

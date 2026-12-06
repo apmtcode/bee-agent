@@ -6,6 +6,65 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-05 (run 55, local): `file.*` control-plane RPCs (`FileToolService`)
+
+**Audited:** the shared file-editing stack built over runs 49/52/53
+(`FileEditor`, V4A patches, `EditJournal`) against claude-code's
+FileRead/FileEdit/MultiEdit tools and hermes' `patch` tool. Every piece
+existed as a library, but none was reachable over the control plane: a
+client or model could not read, edit, patch or undo anything through bee's
+RPC transport. Three ROADMAP items were blocked on this (`file.read`/
+`file.edit` RPCs, `file.applyPatch` RPC, `file.undo/redo/history` RPCs).
+
+**Changed (additive):**
+- New `src/control-plane/file-tools.ts`: `FileToolService` routes
+  `file.read`, `file.edit`, `file.multiEdit`, `file.applyPatch`,
+  `file.undo`, `file.redo` and `file.history`. State is per session
+  (`sessionId`, validated): one `FileReadTracker` and one `EditJournal`
+  each. With `stateDir` set the journal is persisted at
+  `<stateDir>/<sessionId>/edit-journal.jsonl`, so undo survives a restart.
+- Workspace confinement: lexical (`..`/absolute) **and** physical (the
+  nearest existing ancestor's realpath must stay under the root's realpath,
+  so a symlink can't smuggle a read or create outside). The default
+  `FileSafetyPolicy` uses `safeWriteRoot: root`.
+- `file.read`: offset/limit windows and a `maxReadChars` cap that cuts at
+  whole lines. Windowed reads are recorded as `partial`, so edits stay
+  gated until a full read. Binary and oversized files are refused.
+- **V4A read gate (new):** `file.applyPatch` plans with a dry run first.
+  Every file the patch would modify or delete must have been fully read in
+  this session and be unchanged since then, which is the same rule
+  `file.edit` applies. Failures come back as `phase: "read-gate"` with
+  per-path `not_read | partial | stale`, and nothing is written. Applied
+  patches are journaled as one batch (`batchId`, `journalIds`) with each
+  file's on-disk encoding/BOM/CRLF and mode captured, so undo restores the
+  exact bytes (CRLF test). The tracker learns the post-patch content, so
+  follow-up edits chain without a re-read.
+- Strategy control: `maxStrategy` is validated and clamped to a
+  `maxStrategyCeiling`; `fuzzy: true` asks for the ceiling. The default
+  stays `unicode_normalized` (no similarity matching).
+- `server.ts`: `files?: FileToolService` option, typed `ControlPlaneResultMap`
+  entries for all seven methods, `FileToolError` → `INVALID_REQUEST` /
+  `NOT_FOUND`. Exported from `index.ts`.
+
+**Test results:** new `file-tools.test.ts`, 12 tests through the real
+`OperatorControlPlaneServer`: unconfigured refusal, read windows/caps,
+symlink and `..` escapes, the read→edit→stale→undo-conflict→undo→redo
+chain, strategy clamping, a multi-file V4A patch behind the read gate with
+batch undo that restores CRLF and removes the created file, per-session
+isolation, stale patch targets, journal persistence across restart, and
+param validation. `npm run build` ✅, `npm test` ✅ **747/747** (85 files),
+typecheck debt unchanged at 71 (no errors in new code).
+
+**New idea (logged to ROADMAP):** **Read-receipt leases.** Today a read is
+valid until the file changes. Give each tracker record a lease (N turns or
+M minutes) and have `file.edit`/`file.applyPatch` report `lease_expired`
+with a cheap `file.read { verifyOnly: true }`, which returns only the sha
+and line count, as the refresh path. Long sessions then stop editing from
+a stale mental model of a file the model last saw 200 turns ago, without
+spending tokens on re-reads when the bytes are identical.
+
+---
+
 ## 2026-12-05 (run 54, local): outlier quarantine loop (`movement.compare { quarantine: true }`)
 
 **Audited:** the movement-learning backlog after runs 46 (`movement.compare`)

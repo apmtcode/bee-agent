@@ -992,6 +992,18 @@ export {
   type V4APlanResult,
 } from "./shared/v4a-patch.js";
 export {
+  FILE_TOOL_METHODS,
+  FileToolError,
+  FileToolService,
+  isFileToolMethod,
+  type FileApplyPatchSummary,
+  type FileHistorySummary,
+  type FileReadSummary,
+  type FileToolMethod,
+  type FileToolServiceOptions,
+  type PatchReadGateFailure,
+} from "./control-plane/file-tools.js";
+export {
   ALWAYS_BLOCKED_HOSTNAMES,
   RedirectPolicyError,
   UnsafeUrlError,

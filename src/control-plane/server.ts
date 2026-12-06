@@ -35,6 +35,16 @@ import {
   type MovementTrainSummary,
 } from "../movement/control.js";
 import type { MovementRecordingStatus, MovementRecordingSummary } from "../movement/recording-session.js";
+import {
+  FileToolError,
+  isFileToolMethod,
+  type FileApplyPatchSummary,
+  type FileHistorySummary,
+  type FileReadSummary,
+  type FileToolService,
+} from "./file-tools.js";
+import type { FileEditResult } from "../shared/file-edit.js";
+import type { UndoResult } from "../shared/edit-journal.js";
 import type { DemonstrationPlan } from "../movement/plan.js";
 import {
   buildWebhookChatRemoteId,
@@ -103,6 +113,13 @@ export interface ControlPlaneResultMap {
   "movement.plan": DemonstrationPlan;
   "movement.quarantine.list": MovementQuarantineListResult;
   "movement.quarantine.restore": MovementQuarantineRestoreSummary;
+  "file.read": FileReadSummary;
+  "file.edit": FileEditResult;
+  "file.multiEdit": FileEditResult;
+  "file.applyPatch": FileApplyPatchSummary;
+  "file.undo": UndoResult;
+  "file.redo": UndoResult;
+  "file.history": FileHistorySummary;
   "cron.list": Awaited<ReturnType<OperatorCronService["listJobs"]>>;
   "cron.create": Awaited<ReturnType<OperatorCronService["createJob"]>>;
   "cron.runs": Awaited<ReturnType<OperatorCronService["listRuns"]>>;
@@ -211,6 +228,11 @@ export type ControlPlaneServerOptions = {
    * recordings and erases the movement data it authorized.
    */
   movement?: MovementControlService;
+  /**
+   * Workspace file tools. When set, `file.*` RPCs (read, edit, multiEdit,
+   * applyPatch, undo, redo, history) are routed to it.
+   */
+  files?: FileToolService;
 };
 
 export type PairingTicketCreateResult = PairingTicket;
@@ -1807,9 +1829,16 @@ export class OperatorControlPlaneServer {
             if (!this.options.movement) return invalidRequest("movement subsystem is not configured");
             return ok(await this.options.movement.handle(request.method, request.params));
           }
+          if (isFileToolMethod(request.method)) {
+            if (!this.options.files) return invalidRequest("file tools are not configured");
+            return ok(await this.options.files.handle(request.method, request.params));
+          }
           return invalidRequest(`unknown method: ${request.method}`);
       }
     } catch (error) {
+      if (error instanceof FileToolError) {
+        return error.code === "NOT_FOUND" ? notFound(error.message) : invalidRequest(error.message);
+      }
       if (error instanceof MovementControlError) {
         return error.code === "NOT_FOUND" ? notFound(error.message) : invalidRequest(error.message);
       }
