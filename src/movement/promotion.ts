@@ -2,6 +2,7 @@ import { evaluateMovementModel, TemplateMovementModel, type MovementEvalResult }
 import type { MovementEpisode } from "./events.js";
 import { MixtureMovementModel } from "./mixture-model.js";
 import { RegressionMovementModel } from "./regression-model.js";
+import { MlpMovementModel } from "./mlp-model.js";
 import type { FileMovementDatasetStore, SerializableMovementModel } from "./store.js";
 
 /**
@@ -55,6 +56,36 @@ export const DEFAULT_MOVEMENT_CANDIDATES: readonly MovementCandidate[] = Object.
   { name: "template", create: () => new TemplateMovementModel() },
   { name: "regression", create: () => new RegressionMovementModel() },
 ]);
+
+/** Opt-in candidate: residual MLP on the ridge baseline. Slower to train, so not in the default set. */
+export const MLP_MOVEMENT_CANDIDATE: MovementCandidate = Object.freeze({
+  name: "mlp",
+  create: () => new MlpMovementModel(),
+});
+
+/** Every built-in candidate by name; `movement.train { candidates }` selects from these. */
+export const MOVEMENT_CANDIDATE_REGISTRY: Readonly<Record<string, MovementCandidate>> = Object.freeze({
+  template: DEFAULT_MOVEMENT_CANDIDATES[0]!,
+  regression: DEFAULT_MOVEMENT_CANDIDATES[1]!,
+  mlp: MLP_MOVEMENT_CANDIDATE,
+});
+
+/**
+ * Resolve candidate names against the registry (deduplicated, order kept).
+ * Throws on unknown names or an empty list.
+ */
+export function resolveMovementCandidates(names: readonly string[]): MovementCandidate[] {
+  const out: MovementCandidate[] = [];
+  for (const name of names) {
+    const candidate = MOVEMENT_CANDIDATE_REGISTRY[name];
+    if (!candidate) {
+      throw new Error(`unknown movement model candidate: ${name} (known: ${Object.keys(MOVEMENT_CANDIDATE_REGISTRY).join(", ")})`);
+    }
+    if (!out.includes(candidate)) out.push(candidate);
+  }
+  if (out.length === 0) throw new Error("no movement model candidates");
+  return out;
+}
 
 /**
  * Deterministic label-stratified fold assignment: within each label, episodes

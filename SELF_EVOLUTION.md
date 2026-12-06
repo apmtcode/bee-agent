@@ -6,6 +6,47 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-06 (run 59, local): movement model #3 — residual MLP (`movement/mlp-model.ts`)
+
+**Audited:** the movement learning stack (`regression-model.ts`, `promotion.ts`,
+`store.ts`, `control.ts` train). The ROADMAP's "Nonlinear model #3" item was
+open: both learned kinds (template, ridge) are linear in the request features,
+so any style that depends non-linearly on the request (a bow that peaks at
+medium reach, a direction × distance interaction) was unlearnable.
+
+**Changed (additive):**
+- `MlpMovementModel` (`kind: "mlp"`): keeps the ridge fit as a baseline and
+  learns per-label residuals `s·(W₂ tanh(W₁ z + b₁) + b₂)` over the
+  standardised direction/distance features. Pure TS, deterministic (seeded
+  mulberry32 init, full-batch Adam, fixed epochs, weight decay on W₁/W₂, W₂
+  initialised near zero), so with little evidence it collapses to ridge.
+  In-place labels and labels with < `minDemonstrations` (6) demos are served
+  by ridge alone and reported in `baselineOnly`. Endpoints stay pinned.
+  `fitResidualNet` exported; artifact `{ kind: "mlp", base, nets }` with
+  shape/finite/label validation on load.
+- `RegressionMovementModel.train(episodes, onFit?)` and
+  `generate(request, adjust?)` hooks — the MLP composes with ridge instead of
+  duplicating feature/path code. Default behaviour unchanged.
+- `deserializeMovementModel` knows `"mlp"` (so mixtures can route a label to it).
+- `MLP_MOVEMENT_CANDIDATE`, `MOVEMENT_CANDIDATE_REGISTRY`,
+  `resolveMovementCandidates`; `movement.train { candidates: ["regression","mlp"] }`
+  picks the competing kinds (unknown name → INVALID_REQUEST). The default set
+  is unchanged (MLP is opt-in: slower to train), and it only wins through the
+  existing CV promotion gate.
+
+**Test results:** new `mlp-model.test.ts` (7 tests). On a distance-bump bow
+user, held-out error: ridge 14.3 px (norm 0.0359) → MLP 5.7 px (norm 0.0123),
+and MLP wins 3-fold CV. `npm run build` ✅, `npm test` ✅ **805/805** (90 files),
+no new `tsc` errors in touched files.
+
+**New idea (ROADMAP):** *Ensemble disagreement as uncertainty* — train the MLP
+with K seeds and use the spread of their predicted paths at a request as a
+per-request confidence; `guardedReplay` can refuse (or demand plausibility
+resampling for) requests far outside the demonstrated distance/direction hull,
+where the nets disagree — a cheap out-of-distribution detector for actuation.
+
+---
+
 ## 2026-12-06 (run 58, local): chain-verified live actuation + external audit head anchor
 
 **Audited:** the movement actuation audit path (`audit.ts`, `audit-chain.ts`,

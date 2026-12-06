@@ -33,7 +33,13 @@ import {
 } from "./compare.js";
 import type { SafeActuatorReleaseReport } from "./safe-actuator.js";
 import type { MovementGenerateRequest, MovementModel } from "./model.js";
-import { trainAndPromoteMovementModel, type MovementPromotionRecord, type MovementPromotionRoute } from "./promotion.js";
+import {
+  resolveMovementCandidates,
+  trainAndPromoteMovementModel,
+  type MovementCandidate,
+  type MovementPromotionRecord,
+  type MovementPromotionRoute,
+} from "./promotion.js";
 import {
   MovementRecordingManager,
   type MovementRecordingStatus,
@@ -573,12 +579,22 @@ export class MovementControlService {
       throw new MovementControlError("INVALID_REQUEST", `strategy must be "single" or "per-label"`);
     }
     const labels = optionalStringArray(params, "labels");
+    const candidateNames = optionalStringArray(params, "candidates");
+    let candidates: MovementCandidate[] | undefined;
+    if (candidateNames) {
+      try {
+        candidates = resolveMovementCandidates(candidateNames);
+      } catch (error) {
+        throw new MovementControlError("INVALID_REQUEST", (error as Error).message);
+      }
+    }
     let result: Awaited<ReturnType<typeof trainAndPromoteMovementModel>>;
     try {
       result = await trainAndPromoteMovementModel(this.store, {
         name,
         ...(labels ? { labels } : {}),
         ...(strategyRaw ? { strategy: strategyRaw } : {}),
+        ...(candidates ? { candidates } : {}),
         folds: optionalPositive(params, "folds"),
         minRelativeImprovement: optionalNumber(params, "minRelativeImprovement"),
       });

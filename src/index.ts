@@ -592,7 +592,9 @@ export {
 } from "./movement/regression-model.js";
 export type {
   MovementBenchmarkEntry,
+  RegressionFitHook,
   RegressionMovementModelOptions,
+  RegressionOutputAdjuster,
   RegressionTrainingReport,
   SerializedRegressionModel,
 } from "./movement/regression-model.js";
@@ -605,7 +607,10 @@ export {
 } from "./movement/store.js";
 export {
   DEFAULT_MOVEMENT_CANDIDATES,
+  MLP_MOVEMENT_CANDIDATE,
+  MOVEMENT_CANDIDATE_REGISTRY,
   MOVEMENT_PROMOTION_RECORD_VERSION,
+  resolveMovementCandidates,
   assignMovementFolds,
   crossValidateMovementModels,
   selectMovementModel,
@@ -613,6 +618,8 @@ export {
   trainAndPromoteMovementModel,
 } from "./movement/promotion.js";
 export { MixtureMovementModel } from "./movement/mixture-model.js";
+export { MlpMovementModel, fitResidualNet as fitMovementResidualNet } from "./movement/mlp-model.js";
+export type { MlpMovementModelOptions, MlpNet, MlpTrainingReport, SerializedMlpModel } from "./movement/mlp-model.js";
 export type { MixtureCandidateFactory, MixtureRoute, MixtureSubModel, SerializedMixtureModel } from "./movement/mixture-model.js";
 export type {
   CrossValidationOptions,

@@ -76,6 +76,22 @@ export type SerializedRegressionModel = {
   heads: RegressionHead[];
 };
 
+/**
+ * Per-label fit callback used by models that build on the ridge baseline
+ * (e.g. `MlpMovementModel` learns its residuals). `x` holds the feature rows,
+ * `y` the targets and `baseline(phi)` the fitted ridge prediction.
+ */
+export type RegressionFitHook = (fit: {
+  label: string;
+  inPlace: boolean;
+  x: number[][];
+  y: number[][];
+  baseline: (phi: number[]) => number[];
+}) => void;
+
+/** Post-processes the raw ridge output vector before it becomes a path. */
+export type RegressionOutputAdjuster = (fit: { label: string; inPlace: boolean; phi: number[]; out: number[] }) => number[];
+
 export type RegressionTrainingReport = MovementTrainingReport & {
   fits: Array<{ label: string; features: number; trainingRmse: number }>;
 };
@@ -169,7 +185,7 @@ export class RegressionMovementModel implements MovementModel {
     this.points = Math.max(2, Math.floor(options.points ?? RESAMPLE_POINTS));
   }
 
-  train(episodes: MovementEpisode[]): RegressionTrainingReport {
+  train(episodes: MovementEpisode[], onFit?: RegressionFitHook): RegressionTrainingReport {
     const skipped: MovementTrainingReport["skipped"] = [];
     const byLabel = new Map<string, Demo[]>();
     for (const episode of episodes) {
@@ -222,6 +238,7 @@ export class RegressionMovementModel implements MovementModel {
         }
       });
       const trainingRmse = count === 0 ? 0 : Math.sqrt(sq / count);
+      onFit?.({ label, inPlace, x, y, baseline: (phi) => predict(weights, phi) });
 
       let medoid = 0;
       let best = Infinity;
@@ -279,7 +296,7 @@ export class RegressionMovementModel implements MovementModel {
     return [...this.heads.keys()].sort();
   }
 
-  generate(request: MovementGenerateRequest): MovementEpisode {
+  generate(request: MovementGenerateRequest, adjust?: RegressionOutputAdjuster): MovementEpisode {
     const head = this.heads.get(request.label);
     if (!head) throw new Error(`no learned movement for label: ${request.label}`);
     const screen = request.screen ?? head.screen;
@@ -291,7 +308,9 @@ export class RegressionMovementModel implements MovementModel {
     if (!head.inPlace && chord < IN_PLACE_THRESHOLD_PX) {
       throw new Error(`label ${request.label} is a directed movement; start and end must differ`);
     }
-    const out = predict(head.weights, features(chord, head.refChord, dx, dy, head.inPlace));
+    const phi = features(chord, head.refChord, dx, dy, head.inPlace);
+    const raw = predict(head.weights, phi);
+    const out = adjust ? adjust({ label: head.label, inPlace: head.inPlace, phi, out: raw }) : raw;
     const n = this.points;
     const grid = Array.from({ length: n }, (_, i) => ({ u: out[i]!, v: out[n + i]! }));
     if (!head.inPlace) {

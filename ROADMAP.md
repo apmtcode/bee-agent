@@ -574,9 +574,22 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       `guardedReplay` then requires plausibility resampling for uncertain
       labels, so actuation is strictest exactly where the model choice was
       a coin flip.
-- [ ] Nonlinear model #3: a small MLP/GRU on the same features/targets (pure TS
-      SGD or MLX export via `src/training`). Promote it only if it beats the
-      regression model through the promotion gate.
+- [x] **Nonlinear model #3: residual MLP** — run 59 (`movement/mlp-model.ts`).
+      Ridge baseline + per-label tanh MLP on the residuals (deterministic
+      full-batch Adam, weight decay, ridge-only fallback under 6 demos).
+      Opt-in via `movement.train { candidates: [..., "mlp"] }`; wins only
+      through the CV gate. Distance-bump user: 14.3 px → 5.7 px held-out.
+- [ ] Add `"mlp"` to `DEFAULT_MOVEMENT_CANDIDATES` once CV training time is
+      measured on a realistic dataset (budget: < 2 s for 200 demos); until then
+      it is opt-in.
+- [ ] **Ensemble disagreement as uncertainty**: fit the residual MLP with K
+      seeds; the spread of their predicted canonical paths at a request is a
+      per-request confidence. `guardedReplay` refuses or forces plausibility
+      resampling when the spread exceeds a threshold calibrated on CV folds —
+      an out-of-distribution detector for requests outside the demonstrated
+      distance/direction hull.
+- [ ] GRU/sequence model over raw event streams (MLX export via
+      `src/training`) for labels whose timing, not just path, is non-linear.
 - [ ] **Per-sample uncertainty**: keep the ridge residual covariance per head
       and sample plausible variations as mean + Σ^½·z. That gives humanlike
       variety without the hand-tuned perturbation ranges in `plausible-sampling`,
