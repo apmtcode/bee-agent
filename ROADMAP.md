@@ -613,8 +613,9 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       redaction. `FileAuditSink` → `<root>/audit/<UTC day>.jsonl` (0600),
       latches I/O failure; **fail-closed**: a failed sink refuses new input but
       always lets releases through.
-- [ ] `movement.replay` RPC returns `FileAuditSink.currentPath()`; add
-      `movement.audit.tail` RPC + CLI `movement audit` to review recent records.
+- [x] `movement.replay` returns `audit: { path, head, anchor, preflight }`;
+      `movement.audit.tail { limit, kind, episode }` RPC (run 58,
+      `movement/audit-guard.ts`). CLI `movement audit` still open.
 - [x] **Tamper-evident audit chain** (`movement/audit-chain.ts`) — run 24.
       `FileAuditSink` (chain on by default) stamps `prev = sha256(previous
       line)`, re-reading the tail on restart / day rollover so the first line of
@@ -624,14 +625,26 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       `anchor-mismatch` / `head-mismatch`); `verifyAuditDir` checks cross-day
       links (`firstAnchor: "any"` tolerates retention pruning).
       `FileAuditSink.head()` exposes the head for external anchoring.
-- [ ] **Chain-verified actuation start**: `createActuationStack` with a
-      `FileAuditSink` runs `verifyAuditDir` before the first real event and
-      refuses actuation (fail-closed, like a failed sink) if history was
-      tampered with; `movement.audit.verify` RPC + CLI `movement audit verify`.
-- [ ] **External head anchoring**: persist `FileAuditSink.head()` after each
-      `guardedReplay` to a location outside the movement root (e.g.
-      `<configHome>/anchors/audit-head`, or embedded in consent receipts) so tail
-      truncation — the one attack the chain alone can't see — is detected.
+- [x] **Chain-verified actuation start** (run 58): live `movement.replay` with
+      a `FileAuditSink` runs `verifyAuditTrail` before the OS actuator is
+      even built and refuses (`AUDIT_TAMPERED`, fail-closed) on any chain
+      break; `verifyAuditBeforeLive: false` opts out; `movement.audit.verify`
+      RPC. The live slot is now claimed before the first await (fixes a race
+      where two concurrent live replays could both pass the busy check).
+- [x] **External head anchoring** (run 58): `AuditHeadAnchor` /
+      `FileAuditHeadAnchor` (atomic tmp+rename, 0600) saved after every live
+      replay, even refused/stopped ones. Rule: the anchored line must be
+      *reachable* in the chain (unanchored trailing lines from a crash are
+      reported, not fatal), so tail truncation and whole-dir deletion are
+      caught. A corrupt anchor is a break; anchor save failure is reported
+      as `anchorError` without masking the replay result.
+- [ ] Wire `FileAuditHeadAnchor(<configHome>/anchors/movement-audit-head.json)`
+      in the production control-plane bootstrap and a CLI `movement audit
+      [verify|tail]`.
+- [ ] **Anchor witnesses**: also embed the current audit head in each consent
+      receipt and `movement.train` promotion record, so a forger must rewrite
+      three independently stored artefacts; `verifyAuditTrail` accepts a list of
+      anchors and reports which witnesses still agree.
 - [x] **Human-plausibility check on generated episodes**
       (`movement/plausibility.ts`) — run 16. Per-label robust (median+MAD)
       profile over peak speed, peak/mean speed, path efficiency, time-to-peak,

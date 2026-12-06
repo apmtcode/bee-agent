@@ -707,6 +707,27 @@ export type {
   VerifyAuditChainOptions,
   VerifyAuditDirOptions,
 } from "./movement/audit-chain.js";
+export {
+  AUDIT_ANCHOR_VERSION,
+  AuditAnchorCorruptError,
+  AuditTrailTamperedError,
+  FileAuditHeadAnchor,
+  MemoryAuditHeadAnchor,
+  anchorAuditHead,
+  assertAuditTrailIntact,
+  tailAuditDir,
+  verifyAuditTrail,
+} from "./movement/audit-guard.js";
+export type {
+  AuditAnchorRecord,
+  AuditHeadAnchor,
+  AuditTailEntry,
+  AuditTailOptions,
+  AuditTailResult,
+  AuditTrailBreakReason,
+  AuditTrailVerification,
+  VerifyAuditTrailOptions,
+} from "./movement/audit-guard.js";
 export type {
   ActuationProfileName,
   ActuationProfileSettings,
@@ -1109,5 +1130,7 @@ export type {
   MovementRecordingHygieneDataset,
   MovementRecordingStopSummary,
   MovementReplaySummary,
+  MovementReplayAudit,
+  MovementAuditTailSummary,
   MovementTrainSummary,
 } from "./movement/control.js";

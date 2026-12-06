@@ -4,7 +4,16 @@ import {
   type ActuationProfileName,
   type GuardedReplayResult,
 } from "./actuation-stack.js";
-import type { AuditSink } from "./audit.js";
+import { FileAuditSink, type AuditSink } from "./audit.js";
+import {
+  anchorAuditHead,
+  tailAuditDir,
+  verifyAuditTrail,
+  type AuditAnchorRecord,
+  type AuditHeadAnchor,
+  type AuditTailResult,
+  type AuditTrailVerification,
+} from "./audit-guard.js";
 import type { MovementEpisode, MovementEvent } from "./events.js";
 import { GovernorViolationError, type GovernorStats, type ScreenRegion } from "./governor.js";
 import {
@@ -76,6 +85,19 @@ export type MovementControlServiceOptions = {
   auditSink?: AuditSink;
   /** Install the SIGINT/SIGTERM release guard during live replay. Default true. */
   installSignalGuard?: boolean;
+  /**
+   * Head anchor stored outside the movement root. With a `FileAuditSink`, it is
+   * updated after every live replay and checked before the next one, so
+   * truncating the audit log refuses actuation.
+   */
+  auditAnchor?: AuditHeadAnchor;
+  /**
+   * Verify the audit chain (and anchor) before live replay when the sink is a
+   * `FileAuditSink`. Default true. A broken chain refuses actuation (fail-closed).
+   */
+  verifyAuditBeforeLive?: boolean;
+  /** Required anchor of the oldest audit day file. Default genesis; `"any"` when retention prunes. */
+  auditFirstAnchor?: string | "any";
 };
 
 export const DRY_RUN_ACTUATOR = "dry-run";
@@ -107,13 +129,33 @@ export type MovementReplaySummary = {
   governor: GovernorStats;
   plausibility: { plausible: true; worst?: { feature: PlausibilityFeature; score: number }; skipped?: true };
   release: SafeActuatorReleaseReport;
+  /** Live replay with a `FileAuditSink`: where the records went and the chain state around the replay. */
+  audit?: MovementReplayAudit;
   /** Dry-run only: the events the actuator would have performed (after clamping), capped. */
   performed?: MovementEvent[];
   performedTruncated?: boolean;
   message: string;
 };
 
+export type MovementReplayAudit = {
+  /** Day file the replay's records were appended to. */
+  path: string;
+  /** Chain head after the replay. */
+  head?: string;
+  /** Anchor written after the replay (absent without `auditAnchor`). */
+  anchor?: AuditAnchorRecord;
+  /** Saving the anchor failed (the replay result itself still stands). */
+  anchorError?: string;
+  /** Pre-flight verification, when it ran. */
+  preflight?: { lines: number; anchored: boolean; unanchoredLines?: number };
+};
+
+export type MovementAuditTailSummary = AuditTailResult & { dir: string };
+
 const MAX_REPORTED_EVENTS = 2000;
+const DEFAULT_AUDIT_TAIL = 50;
+const MAX_AUDIT_TAIL = 1000;
+const AUDIT_KINDS: ReadonlySet<string> = new Set(["forwarded", "rejected", "clamped", "delayed", "release", "error"]);
 
 const GESTURE_KINDS: ReadonlySet<string> = new Set<MovementSegmentKind>([
   "drag",
@@ -152,7 +194,7 @@ function parseGestureQuota(value: unknown): GestureQuota | undefined {
 
 export class MovementControlError extends Error {
   constructor(
-    readonly code: "INVALID_REQUEST" | "NOT_FOUND" | "CONSENT_REQUIRED",
+    readonly code: "INVALID_REQUEST" | "NOT_FOUND" | "CONSENT_REQUIRED" | "AUDIT_TAMPERED",
     message: string,
   ) {
     super(message);
@@ -203,6 +245,8 @@ export const MOVEMENT_CONTROL_METHODS = [
   "movement.plan",
   "movement.quarantine.list",
   "movement.quarantine.restore",
+  "movement.audit.verify",
+  "movement.audit.tail",
 ] as const;
 
 export type MovementCompareSummary = DemonstrationComparisonReport & {
@@ -342,6 +386,10 @@ export class MovementControlService {
         return await this.restoreQuarantine(params);
       case "movement.plan":
         return await this.buildPlan(params);
+      case "movement.audit.verify":
+        return await this.verifyAudit();
+      case "movement.audit.tail":
+        return await this.tailAudit(params);
       default:
         throw new MovementControlError("INVALID_REQUEST", `unknown method: ${method}`);
     }
@@ -727,10 +775,10 @@ export class MovementControlService {
       );
     }
 
-    let os: InputActuator;
+    let makeActuator: () => InputActuator;
     if (dryRun) {
       if (live) throw new MovementControlError("INVALID_REQUEST", `live: true requires a real actuator, not "${DRY_RUN_ACTUATOR}"`);
-      os = new RecordingActuator();
+      makeActuator = () => new RecordingActuator();
     } else {
       const factory = this.options.actuators?.[actuatorName];
       if (!factory) {
@@ -749,10 +797,25 @@ export class MovementControlService {
       if (this.liveReplayActive) {
         throw new MovementControlError("INVALID_REQUEST", "a live movement replay is already running");
       }
-      os = factory();
+      makeActuator = factory;
+      // Claim the single live slot before any await so concurrent calls cannot both pass the check.
+      this.liveReplayActive = true;
     }
 
-    const { name, kind, episode, profile: plausibility, source } = await this.resolveReplayEpisode(params);
+    let os: InputActuator;
+    let preflight: AuditTrailVerification | undefined;
+    let resolved: Awaited<ReturnType<MovementControlService["resolveReplayEpisode"]>>;
+    try {
+      // Chain-verified start: refuse real input if the audit history was tampered
+      // with, before the OS actuator is even constructed.
+      preflight = dryRun ? undefined : await this.auditPreflight();
+      resolved = await this.resolveReplayEpisode(params);
+      os = makeActuator();
+    } catch (error) {
+      if (!dryRun) this.liveReplayActive = false;
+      throw error;
+    }
+    const { name, kind, episode, profile: plausibility, source } = resolved;
 
     // Dry-run runs on a virtual clock: instant, deterministic, and the governor
     // still sees the episode's real timing.
@@ -767,18 +830,17 @@ export class MovementControlService {
           clearTimer: () => undefined,
         }
       : undefined;
-    const stack = createActuationStack(os, {
-      profile: profileName,
-      ...(window ? { window } : {}),
-      ...(clock ?? {}),
-      signalTarget: dryRun || this.options.installSignalGuard === false ? false : process,
-      ...(!dryRun && this.options.auditSink ? { audit: { sink: this.options.auditSink } } : {}),
-    });
-
-    if (!dryRun) this.liveReplayActive = true;
     let result: GuardedReplayResult;
     let release: SafeActuatorReleaseReport;
+    let audit: MovementReplayAudit | undefined;
     try {
+      const stack = createActuationStack(os, {
+        profile: profileName,
+        ...(window ? { window } : {}),
+        ...(clock ?? {}),
+        signalTarget: dryRun || this.options.installSignalGuard === false ? false : process,
+        ...(!dryRun && this.options.auditSink ? { audit: { sink: this.options.auditSink } } : {}),
+      });
       try {
         result = await guardedReplay(episode, stack, {
           ...(clock ? { sleep: clock.sleep } : {}),
@@ -798,6 +860,8 @@ export class MovementControlService {
         });
       } finally {
         release = await stack.dispose();
+        // Anchor whatever was appended, even when the replay was refused or stopped.
+        if (!dryRun) audit = await this.anchorAfterReplay(preflight);
       }
     } catch (error) {
       if (error instanceof ImplausibleEpisodeError) {
@@ -824,6 +888,7 @@ export class MovementControlService {
       governor: result.governor,
       plausibility: { plausible: true, ...(worst ? { worst } : {}), ...(plausibility ? {} : { skipped: true as const }) },
       release,
+      ...(audit ? { audit } : {}),
       message: "",
     };
     if (dryRun && os instanceof RecordingActuator) {
@@ -832,6 +897,89 @@ export class MovementControlService {
     }
     summary.message = describeReplay(summary);
     return summary;
+  }
+
+  /** The file-backed audit sink, when live replay is audited to disk. */
+  private fileAuditSink(): FileAuditSink | undefined {
+    return this.options.auditSink instanceof FileAuditSink ? this.options.auditSink : undefined;
+  }
+
+  private async verifyAuditTrailNow(): Promise<AuditTrailVerification> {
+    const sink = this.fileAuditSink();
+    if (!sink) throw new MovementControlError("INVALID_REQUEST", "no file-backed audit sink is configured");
+    await sink.flush();
+    return await verifyAuditTrail(sink.dir, {
+      ...(this.options.auditAnchor ? { anchor: this.options.auditAnchor } : {}),
+      ...(this.options.auditFirstAnchor !== undefined ? { firstAnchor: this.options.auditFirstAnchor } : {}),
+    });
+  }
+
+  /** Fail-closed gate before live actuation. Undefined when there is nothing to verify. */
+  private async auditPreflight(): Promise<AuditTrailVerification | undefined> {
+    if (!this.fileAuditSink() || this.options.verifyAuditBeforeLive === false) return undefined;
+    const verification = await this.verifyAuditTrailNow();
+    if (!verification.ok) {
+      throw new MovementControlError("AUDIT_TAMPERED", `refusing live actuation: ${verification.message}`);
+    }
+    return verification;
+  }
+
+  private async anchorAfterReplay(preflight: AuditTrailVerification | undefined): Promise<MovementReplayAudit | undefined> {
+    const sink = this.fileAuditSink();
+    if (!sink) return undefined;
+    const head = await sink.head();
+    const filePath = sink.currentPath();
+    let anchor: AuditAnchorRecord | undefined;
+    let anchorError: string | undefined;
+    if (this.options.auditAnchor) {
+      try {
+        anchor = await anchorAuditHead(this.options.auditAnchor, head, filePath, this.options.now);
+      } catch (error) {
+        // Never mask the replay's own outcome; the next pre-flight reports the
+        // stale anchor as unanchored lines rather than a break.
+        anchorError = error instanceof Error ? error.message : String(error);
+      }
+    }
+    return {
+      path: filePath,
+      ...(head ? { head } : {}),
+      ...(anchor ? { anchor } : {}),
+      ...(anchorError ? { anchorError } : {}),
+      ...(preflight
+        ? {
+            preflight: {
+              lines: preflight.lines,
+              anchored: preflight.anchored,
+              ...(preflight.unanchoredLines !== undefined ? { unanchoredLines: preflight.unanchoredLines } : {}),
+            },
+          }
+        : {}),
+    };
+  }
+
+  private async verifyAudit(): Promise<AuditTrailVerification> {
+    return await this.verifyAuditTrailNow();
+  }
+
+  private async tailAudit(params: Params): Promise<MovementAuditTailSummary> {
+    const sink = this.fileAuditSink();
+    if (!sink) throw new MovementControlError("INVALID_REQUEST", "no file-backed audit sink is configured");
+    const limitParam = optionalPositive(params, "limit");
+    if (limitParam !== undefined && !Number.isInteger(limitParam)) {
+      throw new MovementControlError("INVALID_REQUEST", "limit must be a positive integer");
+    }
+    const kind = optionalString(params, "kind");
+    if (kind !== undefined && !AUDIT_KINDS.has(kind)) {
+      throw new MovementControlError("INVALID_REQUEST", `kind must be one of: ${[...AUDIT_KINDS].join(", ")}`);
+    }
+    const episodeId = optionalString(params, "episode");
+    await sink.flush();
+    const tail = await tailAuditDir(sink.dir, {
+      limit: Math.min(limitParam ?? DEFAULT_AUDIT_TAIL, MAX_AUDIT_TAIL),
+      ...(kind !== undefined ? { kind: kind as MovementAuditTailSummary["records"][number]["kind"] } : {}),
+      ...(episodeId !== undefined ? { episodeId } : {}),
+    });
+    return { dir: sink.dir, ...tail };
   }
 
   /**
@@ -998,7 +1146,17 @@ export function describeReplay(summary: MovementReplaySummary): string {
   const worst = summary.plausibility.worst
     ? `; worst plausibility ${summary.plausibility.worst.feature}=${summary.plausibility.worst.score.toFixed(1)}σ`
     : "";
-  return `${subject} ${mode} [${summary.profile}]: ${summary.replay.performed} events over ${Math.round(summary.replay.sleptMs)}ms${adjusted}${cut}${worst}${gate}.`;
+  const a = summary.audit;
+  const auditNote = !a
+    ? ""
+    : a.anchorError
+      ? `; audit anchor NOT saved (${a.anchorError})`
+      : a.preflight?.unanchoredLines
+        ? `; audit chain verified (${a.preflight.unanchoredLines} unanchored line(s) from an earlier interrupted replay)`
+        : a.preflight
+          ? "; audit chain verified"
+          : "";
+  return `${subject} ${mode} [${summary.profile}]: ${summary.replay.performed} events over ${Math.round(summary.replay.sleptMs)}ms${adjusted}${cut}${worst}${gate}${auditNote}.`;
 }
 
 function validModelName(store: FileMovementDatasetStore, name: string): string {

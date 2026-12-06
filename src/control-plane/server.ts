@@ -27,6 +27,7 @@ import { buildRuntimeEventFilter, type RuntimeEventFamily } from "./subscription
 import {
   isMovementControlMethod,
   MovementControlError,
+  type MovementAuditTailSummary,
   type MovementCompareSummary,
   type MovementRecordingStopSummary,
   type MovementControlService,
@@ -47,6 +48,7 @@ import {
 import type { FileEditResult } from "../shared/file-edit.js";
 import type { UndoResult } from "../shared/edit-journal.js";
 import type { DemonstrationPlan } from "../movement/plan.js";
+import type { AuditTrailVerification } from "../movement/audit-guard.js";
 import {
   buildWebhookChatRemoteId,
   buildWebhookChatReplyRequest,
@@ -114,6 +116,8 @@ export interface ControlPlaneResultMap {
   "movement.plan": DemonstrationPlan;
   "movement.quarantine.list": MovementQuarantineListResult;
   "movement.quarantine.restore": MovementQuarantineRestoreSummary;
+  "movement.audit.verify": AuditTrailVerification;
+  "movement.audit.tail": MovementAuditTailSummary;
   "file.read": FileReadSummary;
   "file.edit": FileEditResult;
   "file.multiEdit": FileEditResult;

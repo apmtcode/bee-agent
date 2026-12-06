@@ -6,6 +6,58 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-06 (run 58, local): chain-verified live actuation + external audit head anchor
+
+**Audited:** the movement actuation audit path (`audit.ts`, `audit-chain.ts`,
+`control.ts` replay). Runs 23-24 made the audit log hash-chained, but nothing
+*checked* it: live `movement.replay` would actuate on top of a tampered log,
+and truncating the newest lines (the one attack the chain can't see on its
+own) was undetectable because the head was never stored anywhere. There was
+also no RPC to read the log.
+
+**Changed (additive):** new `src/movement/audit-guard.ts`, exported from `src/index.ts`.
+- `AuditHeadAnchor` with `FileAuditHeadAnchor` (atomic tmp+rename, 0600,
+  meant to live outside the movement root) and `MemoryAuditHeadAnchor`.
+  `anchorAuditHead` saves `{ v, head, file, updatedAt }`.
+- `verifyAuditTrail(dir, { anchor, firstAnchor })` verifies the chain, then
+  requires the anchored line to be **reachable**. It does not have to be the
+  head: lines appended after a crash are reported as `unanchoredLines`
+  instead of locking the operator out. Truncation, deleting the whole dir and
+  a corrupt anchor are all breaks (`anchor-unreachable` / `anchor-corrupt`).
+  `assertAuditTrailIntact` throws `AuditTrailTamperedError`.
+- `tailAuditDir` returns the newest records across day files, filtered by
+  kind or episode, with `file`/`line` provenance, a `truncated` flag and an
+  unparseable count.
+- `MovementControlService`: with a `FileAuditSink`, live replay runs a
+  pre-flight check *before the OS actuator factory is called* and refuses
+  with `AUDIT_TAMPERED`. It anchors the new head after every live replay,
+  including refused or stopped ones. A failed anchor save is surfaced as
+  `audit.anchorError` and never masks the replay outcome. The summary
+  gains `audit: { path, head, anchor, preflight }` and the message gets an
+  audit note. New options: `auditAnchor`, `verifyAuditBeforeLive` (default
+  true) and `auditFirstAnchor`. New RPCs: `movement.audit.verify` and
+  `movement.audit.tail`, typed in `ControlPlaneResultMap`.
+- **Race fix:** the single live slot is now claimed synchronously, before
+  any await. Previously two concurrent live replays could both pass the
+  `liveReplayActive` check while plausibility profiles were loading.
+
+**Test results:** new `audit-guard.test.ts` (8) and `control-audit.test.ts`
+(7: anchored round trip, truncation refused before the actuator is built,
+mid-chain edit refused without an anchor, opt-out, memory sink, anchor save
+failure, concurrency, tail filters and validation). The first draft
+assumed `seq` starts at 1 and that a clean dispose writes a release record;
+both expectations were corrected. `typecheck:src` clean, build ✅,
+`npm test` ✅ **798/798** (89 files). Full `tsc` is unchanged at 71, all
+pre-existing.
+
+**New idea (logged to ROADMAP):** *Anchor witnesses*: also embed the audit
+head in consent receipts and promotion records, and let `verifyAuditTrail`
+check several independent anchors. A forger would then have to rewrite
+three separately stored artefacts consistently, and the report would show
+which witnesses still agree.
+
+---
+
 ## 2026-12-06 (run 57, local): context compaction (hermes-agent `agent/context_compressor.py`)
 
 **Audited:** hermes-agent `agent/context_compressor.py` (2.6K lines), the
