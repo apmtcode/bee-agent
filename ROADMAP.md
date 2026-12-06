@@ -83,10 +83,32 @@ unchecked items are queued. Keep this richer than you found it each run.
       Run 43 ported `context_references.py`.
       Run 45 ported `title_generator.py` (`tool_result_classification.py`
       was already covered by `fileMutationResultLanded` in tool-guardrails).
-      Next candidates: `context_compressor.py`, `insights.py`,
+      Run 57 ported `context_compressor.py` (see below).
+      Next candidates: `insights.py`,
       `manual_compression_feedback.py`. Run 47 ported `tools/fuzzy_match.py`;
       further `tools/` candidates: `patch_parser.py` (V4A patches, DONE run 52),
       `url_safety.py` (SSRF guard, DONE run 50), `ansi_strip.py`.
+- [x] **Context compaction** (`shared/context-compressor.ts`) — run 57.
+      Port of hermes `context_compressor.py`: tool-output pruning pre-pass
+      (dedupe, one-liners, JSON-safe arg shrinking, screenshot strip),
+      decaying head + token-budget tail that never splits tool groups and
+      keeps the last user ask / visible reply, structured historical-handoff
+      prompt with iterative updates + rehydration, alternation-safe
+      placement (or merge), deterministic fallback, auth-abort, cooldown,
+      anti-thrashing. Added: injected summarizer, typed `CompressionResult`,
+      re-redaction of summarizer output, `## Preserved Anchors` coverage
+      check for tool-touched files the summary forgot.
+- [ ] Wire `ContextCompressor` into the orchestrator turn loop: feed
+      provider usage via `updateFromUsage`, compact when `shouldCompress`,
+      use `classifyApiError(...).shouldCompress` (context_overflow) as an
+      emergency trigger, back the summarizer with the anthropic client on a
+      cheap model, and add a `/compact [focus]` CLI command (`force: true`).
+- [ ] **Compaction replay audit**: persist each compaction's window,
+      summary and `anchorsAdded`; expose `sessions.compactions`; measure
+      "re-read of a Preserved-Anchor file within 3 turns" as a summary-loss
+      signal and tune `summaryTargetRatio` per model from it.
+- [ ] Port hermes `manual_compression_feedback.py` (49 lines) for
+      `/compact` result messaging once the command exists.
 - [x] **Session auto-titling** (`shared/title-generator.ts`) — run 45.
       Injected completion, redacted snippets, aborting timeout, heuristic
       fallback, compare-and-set so user titles always win.

@@ -6,6 +6,70 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-06 (run 57, local): context compaction (hermes-agent `agent/context_compressor.py`)
+
+**Audited:** hermes-agent `agent/context_compressor.py` (2.6K lines), the
+long-standing "next candidate" in the hermes audit list. bee-agent had no
+compaction at all: `message-sanitization` and `anthropic-client` only
+*repair* transcripts that someone else compacted. A long session simply
+grew until the provider rejected it.
+
+**Changed (additive):** new `src/shared/context-compressor.ts`, exported
+from `src/index.ts`.
+- Pre-pass with no LLM call (`pruneOldToolResults`): dedupes identical tool
+  outputs (newest kept), replaces old outputs with informative one-liners
+  (`summarizeToolResult`, which also knows bee's `file.*`/`bash` names),
+  strips old screenshots, and shrinks huge tool-call args inside the parsed
+  JSON so they stay valid (`truncateToolCallArgsJson`). The token budget
+  protects the tail, with a message-count floor applied in count space.
+- Window selection: the head (system + first N on the *first* compaction
+  only, then decays) and the tail by token budget (`findTailCut`: 1.5× soft
+  ceiling, bounded floor, raw-budget re-walk so a transcript that fits can
+  still compact). It never splits a tool group and always keeps the latest
+  user ask and the latest visible assistant reply.
+- Structured "historical handoff" summary prompt (`buildSummaryPrompt`):
+  iterative update when a previous summary exists, focus topic (explicit or
+  auto-derived from the last 3 user turns), temporal anchoring, redacted
+  serialization. A persisted handoff in the window rehydrates the iterative
+  state, and stale state from another lineage is dropped.
+- Insertion: the summary gets a role that keeps alternation, or is merged
+  into the first tail message when neither role fits. It carries the
+  `SUMMARY_PREFIX` and end marker plus a `_compressed_summary` flag, and a
+  system note is added once. After insertion, `sanitizeToolPairs` and
+  `stripHistoricalMedia` run.
+- Failures: auth (401/403 via `classifyApiError`) always aborts and leaves
+  the transcript unchanged. `abortOnSummaryFailure` aborts on any failure.
+  Otherwise `buildFallbackSummary` inserts a deterministic summary (latest
+  ask, tool actions, files, error lines; redacted; capped at 8K). Any failure
+  starts a cooldown, which `force` clears. Anti-thrashing: two compactions
+  in a row that each save <10% make `shouldCompress` back off.
+- **bee extensions:** injected `SummaryCompletion` and a typed
+  `CompressionResult` (status/window/counts/savings/placement) instead of
+  mutable `_last_*` fields. Inputs are never mutated. The summarizer output
+  is redacted again before insertion. New **anchor coverage check**
+  (`ensureAnchorCoverage`): file paths that compacted tool calls touched but
+  the LLM summary never names (by full path or basename) are appended under
+  `## Preserved Anchors`, so a lossy summary can't silently forget edited
+  files.
+
+**Test results:** new `context-compressor.test.ts`, 29 tests covering
+pruning/dedupe/arg shrinking, prefixes, redaction, boundaries,
+iterative + rehydrated re-compaction, fallback, auth abort, cooldown/force,
+echoed-secret redaction, anti-thrashing and a forced merge placement (a
+probe showed the first draft of that test never hit the merge path; fixed).
+`typecheck:src` clean, build ✅, `npm test` ✅ **783/783** (87 files). The
+full `tsc` count is 71, all pre-existing in older test files and none in the
+new ones.
+
+**New idea (logged to ROADMAP):** *Compaction replay audit*: persist every
+compaction's `(window, summary, anchorsAdded)` beside the session. Then
+`sessions.compactions` can show what was folded away, and a cheap verifier
+can later ask "did the agent re-read a file listed in Preserved Anchors
+within 3 turns?" If it did, the summary lost something important, and that
+rate can tune `summaryTargetRatio` per model.
+
+---
+
 ## 2026-12-06 (run 56, local): hygiene on record stop (`movement.record.stop { hygiene }`)
 
 **Audited:** the movement quarantine loop from run 54. `movement.compare`
