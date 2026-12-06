@@ -28,6 +28,7 @@ import {
   isMovementControlMethod,
   MovementControlError,
   type MovementCompareSummary,
+  type MovementRecordingStopSummary,
   type MovementControlService,
   type MovementQuarantineListResult,
   type MovementQuarantineRestoreSummary,
@@ -106,7 +107,7 @@ export type ControlPlaneResponse<T = unknown> = ControlPlaneSuccess<T> | Control
  */
 export interface ControlPlaneResultMap {
   "movement.record.start": MovementRecordingStatus;
-  "movement.record.stop": MovementRecordingSummary;
+  "movement.record.stop": MovementRecordingStopSummary;
   "movement.train": MovementTrainSummary;
   "movement.replay": MovementReplaySummary;
   "movement.compare": MovementCompareSummary;

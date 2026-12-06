@@ -15,7 +15,13 @@ import {
   type PlausibilityProfile,
 } from "./plausibility.js";
 import { RecordingActuator, type InputActuator, type ReplayResult } from "./replay.js";
-import { compareDemonstrations, describeComparison, type DemonstrationComparisonReport } from "./compare.js";
+import {
+  assessNewDemonstrations,
+  compareDemonstrations,
+  describeComparison,
+  type DemonstrationComparison,
+  type DemonstrationComparisonReport,
+} from "./compare.js";
 import type { SafeActuatorReleaseReport } from "./safe-actuator.js";
 import type { MovementGenerateRequest, MovementModel } from "./model.js";
 import { trainAndPromoteMovementModel, type MovementPromotionRecord, type MovementPromotionRoute } from "./promotion.js";
@@ -215,6 +221,38 @@ export type MovementCompareSummary = DemonstrationComparisonReport & {
   message: string;
 };
 
+export type MovementHygieneMode = "report" | "quarantine";
+
+export type MovementRecordingHygieneDataset = {
+  dataset: string;
+  /** Demonstrations this session appended to the dataset. */
+  assessed: number;
+  /** Pre-existing demonstrations the gate was fitted on. */
+  baseline: number;
+  profiled: number;
+  outliers: number;
+  /** Flagged new demonstrations, most suspicious first. */
+  flagged: DemonstrationComparison[];
+  /** Mode "quarantine": ids moved to the label's quarantine file. */
+  quarantined?: string[];
+  /** Mode "quarantine": why flagged demonstrations were left in place. */
+  skipped?: string;
+};
+
+export type MovementRecordingHygiene = {
+  mode: MovementHygieneMode;
+  maxScore: number;
+  datasets: MovementRecordingHygieneDataset[];
+  outliers: number;
+  quarantined: number;
+  message: string;
+};
+
+export type MovementRecordingStopSummary = MovementRecordingSummary & {
+  /** Present when `hygiene` was requested on `movement.record.stop`. */
+  hygiene?: MovementRecordingHygiene;
+};
+
 export type MovementQuarantineListResult = {
   datasets: Array<{
     label: string;
@@ -283,7 +321,7 @@ export class MovementControlService {
         return status;
       }
       case "movement.record.stop":
-        return await this.stopRecording(requiredString(params, "id"));
+        return await this.stopRecording(params);
       case "movement.train":
         return await this.train(params);
       case "movement.models.get": {
@@ -401,9 +439,83 @@ export class MovementControlService {
     });
   }
 
-  private async stopRecording(id: string): Promise<MovementRecordingSummary> {
+  private async stopRecording(params: Params): Promise<MovementRecordingStopSummary> {
+    const id = requiredString(params, "id");
+    const hygieneRaw = optionalString(params, "hygiene");
+    if (hygieneRaw !== undefined && hygieneRaw !== "report" && hygieneRaw !== "quarantine") {
+      throw new MovementControlError("INVALID_REQUEST", `hygiene must be "report" or "quarantine"`);
+    }
+    const maxScore = optionalPositive(params, "maxScore") ?? 4;
+    const maxFraction = optionalPositive(params, "maxQuarantineFraction") ?? DEFAULT_MAX_QUARANTINE_FRACTION;
+    if (maxFraction > 1) throw new MovementControlError("INVALID_REQUEST", "maxQuarantineFraction must be in (0, 1]");
     if (!this.manager.status(id)) throw new MovementControlError("NOT_FOUND", `unknown movement recording: ${id}`);
-    return await this.manager.stop(id);
+    const summary: MovementRecordingStopSummary = await this.manager.stop(id);
+    if (hygieneRaw === undefined) return summary;
+    return { ...summary, hygiene: await this.recordingHygiene(summary, hygieneRaw, maxScore, maxFraction) };
+  }
+
+  /**
+   * Score only the episodes a recording just appended, per dataset, against a
+   * gate fitted on the dataset's pre-existing demonstrations, and optionally
+   * quarantine the flagged ones. The fraction cap is per dataset over the new
+   * episodes (at least one may always be set aside): a session where most new
+   * demonstrations look abnormal is more likely a different movement than a
+   * run of glitches, so it is reported, not quarantined.
+   */
+  private async recordingHygiene(
+    summary: MovementRecordingSummary,
+    mode: MovementHygieneMode,
+    maxScore: number,
+    maxFraction: number,
+  ): Promise<MovementRecordingHygiene> {
+    const newIds = new Map<string, Set<string>>();
+    for (const item of summary.append?.appended ?? []) {
+      const ids = newIds.get(item.label) ?? new Set<string>();
+      ids.add(item.id);
+      newIds.set(item.label, ids);
+    }
+    const datasets: MovementRecordingHygieneDataset[] = [];
+    for (const [dataset, ids] of [...newIds].sort(([a], [b]) => a.localeCompare(b))) {
+      const episodes = await this.store.readEpisodes(dataset);
+      const baseline = episodes.filter((e) => !ids.has(e.id));
+      const fresh = episodes.filter((e) => ids.has(e.id));
+      if (fresh.length === 0) continue;
+      const report = assessNewDemonstrations(baseline, fresh, { maxScore });
+      const flagged = report.ranked.filter((c) => c.outlier);
+      const entry: MovementRecordingHygieneDataset = {
+        dataset,
+        assessed: report.assessed,
+        baseline: report.baseline,
+        profiled: report.profiled,
+        outliers: report.outliers,
+        flagged,
+      };
+      if (mode === "quarantine") {
+        const limit = Math.max(1, Math.floor(fresh.length * maxFraction));
+        if (flagged.length === 0) {
+          entry.quarantined = [];
+        } else if (flagged.length > limit) {
+          entry.quarantined = [];
+          entry.skipped =
+            `${flagged.length}/${fresh.length} new demonstration(s) flagged exceeds maxQuarantineFraction ${maxFraction} ` +
+            "(session may be a different movement; inspect before quarantining)";
+        } else {
+          const result = await this.store.quarantine(
+            dataset,
+            flagged.map((c) => ({
+              id: c.episodeId,
+              reasons: c.reasons.length > 0 ? c.reasons : ["outlier"],
+              ...(c.worst ? { worst: c.worst } : {}),
+            })),
+          );
+          entry.quarantined = result.quarantined;
+        }
+      }
+      datasets.push(entry);
+    }
+    const outliers = datasets.reduce((n, d) => n + d.outliers, 0);
+    const quarantined = datasets.reduce((n, d) => n + (d.quarantined?.length ?? 0), 0);
+    return { mode, maxScore, datasets, outliers, quarantined, message: describeRecordingHygiene(mode, datasets) };
   }
 
   private async train(params: Params): Promise<MovementTrainSummary> {
@@ -840,6 +952,23 @@ export class MovementControlService {
     const purge = await this.store.purgeByGrant(grantId);
     return { discardedRecordings: affected.map((s) => s.id), purge };
   }
+}
+
+export function describeRecordingHygiene(mode: MovementHygieneMode, datasets: MovementRecordingHygieneDataset[]): string {
+  if (datasets.length === 0) return "Hygiene: nothing was appended, nothing to assess.";
+  const parts = datasets.map((d) => {
+    const top = d.flagged[0];
+    const why = top ? ` (worst #${top.index}: ${top.worst ? `${top.worst.feature}=${top.worst.score.toFixed(1)}σ` : top.reasons[0] ?? "veto"})` : "";
+    const action =
+      mode !== "quarantine" || d.outliers === 0
+        ? ""
+        : d.skipped
+          ? "; quarantine skipped (too many flagged)"
+          : `; quarantined ${d.quarantined?.length ?? 0}`;
+    const gate = d.profiled < d.assessed ? `, ${d.assessed - d.profiled} unprofiled` : "";
+    return `${d.dataset}: ${d.outliers}/${d.assessed} new flagged vs ${d.baseline} prior${gate}${why}${action}`;
+  });
+  return `Hygiene: ${parts.join("; ")}.`;
 }
 
 export function describeTraining(record: MovementPromotionRecord): string {

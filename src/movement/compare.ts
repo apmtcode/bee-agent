@@ -39,8 +39,12 @@ export type DemonstrationComparison = {
   episodeId: string;
   index: number;
   label: string;
-  /** "leave-one-out" when siblings were sufficient to fit a profile. */
-  gate: "leave-one-out" | "unprofiled";
+  /**
+   * "leave-one-out" when siblings were sufficient to fit a profile;
+   * "baseline" when scored against pre-existing demonstrations only
+   * (`assessNewDemonstrations`).
+   */
+  gate: "baseline" | "leave-one-out" | "unprofiled";
   /** Robust z-scores against the leave-one-out profile. */
   scores: Partial<Record<PlausibilityFeature, number>>;
   worst?: { feature: PlausibilityFeature; score: number };
@@ -171,12 +175,7 @@ export function compareDemonstrations(
     return comparison;
   });
 
-  const ranked = [...comparisons].sort(
-    (a, b) =>
-      Number(b.outlier) - Number(a.outlier) ||
-      (b.worst?.score ?? 0) - (a.worst?.score ?? 0) ||
-      a.index - b.index,
-  );
+  const ranked = rankComparisons(comparisons);
   const report: DemonstrationComparisonReport = {
     episodes: episodes.length,
     profiled: comparisons.filter((c) => c.gate === "leave-one-out").length,
@@ -196,6 +195,93 @@ export function compareDemonstrations(
     };
   }
   return report;
+}
+
+export type AssessNewDemonstrationsOptions = {
+  /** z-score above which a new demonstration is an outlier. Default 4. */
+  maxScore?: number;
+  /** Labels need this many demonstrations to be profiled. Default 3. */
+  minDemonstrations?: number;
+  /**
+   * When the baseline cannot profile a label (e.g. the very first session),
+   * fall back to a leave-one-out profile over baseline + the other new
+   * demonstrations. Default true.
+   */
+  fallbackLeaveOneOut?: boolean;
+};
+
+export type NewDemonstrationsReport = {
+  /** New demonstrations assessed. */
+  assessed: number;
+  /** Pre-existing demonstrations the baseline profile was fitted on. */
+  baseline: number;
+  /** New demonstrations that received a profile (baseline or fallback). */
+  profiled: number;
+  outliers: number;
+  maxScore: number;
+  /** Most suspicious first; `index` is the position among the new demonstrations. */
+  ranked: DemonstrationComparison[];
+};
+
+/**
+ * Score freshly recorded demonstrations against a profile fitted on the
+ * *pre-existing* ones only, so a session full of glitches cannot drag the
+ * profile toward its own mistakes (which a plain leave-one-out over the
+ * merged dataset would allow). Labels the baseline cannot profile fall back
+ * to leave-one-out over everything else (gate "leave-one-out"), or stay
+ * "unprofiled" when even that is too small.
+ */
+export function assessNewDemonstrations(
+  baseline: MovementEpisode[],
+  candidates: MovementEpisode[],
+  options: AssessNewDemonstrationsOptions = {},
+): NewDemonstrationsReport {
+  const maxScore = options.maxScore ?? 4;
+  const minDemonstrations = options.minDemonstrations ?? 3;
+  const fallback = options.fallbackLeaveOneOut ?? true;
+  const baselineProfile = fitPlausibilityProfile(baseline, { minDemonstrations });
+  const covered = new Set(baselineProfile.labels.map((l) => l.label));
+
+  const comparisons: DemonstrationComparison[] = candidates.map((episode, index) => {
+    let profile = baselineProfile;
+    let gate: DemonstrationComparison["gate"] = "baseline";
+    if (!covered.has(episode.label)) {
+      gate = "unprofiled";
+      if (fallback) {
+        const others = [...baseline, ...candidates.filter((_, i) => i !== index)];
+        profile = fitPlausibilityProfile(others, { minDemonstrations });
+        if (profile.labels.some((l) => l.label === episode.label)) gate = "leave-one-out";
+      }
+    }
+    const assessment = assessPlausibility(profile, episode, { maxScore, allowUnknownLabel: true });
+    return {
+      episodeId: episode.id,
+      index,
+      label: episode.label,
+      gate,
+      scores: assessment.scores,
+      ...(assessment.worst ? { worst: assessment.worst } : {}),
+      outlier: !assessment.plausible,
+      reasons: assessment.reasons,
+    };
+  });
+  return {
+    assessed: candidates.length,
+    baseline: baseline.length,
+    profiled: comparisons.filter((c) => c.gate !== "unprofiled").length,
+    outliers: comparisons.filter((c) => c.outlier).length,
+    maxScore,
+    ranked: rankComparisons(comparisons),
+  };
+}
+
+function rankComparisons(comparisons: DemonstrationComparison[]): DemonstrationComparison[] {
+  return [...comparisons].sort(
+    (a, b) =>
+      Number(b.outlier) - Number(a.outlier) ||
+      (b.worst?.score ?? 0) - (a.worst?.score ?? 0) ||
+      a.index - b.index,
+  );
 }
 
 export function describeComparison(dataset: string, report: DemonstrationComparisonReport): string {

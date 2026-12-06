@@ -1031,11 +1031,12 @@ export {
   MOVEMENT_CONTROL_METHODS,
   MovementControlError,
   MovementControlService,
+  describeRecordingHygiene,
   describeReplay,
   describeTraining,
   isMovementControlMethod,
 } from "./movement/control.js";
-export { compareDemonstrations, describeComparison, dtwDistance } from "./movement/compare.js";
+export { assessNewDemonstrations, compareDemonstrations, describeComparison, dtwDistance } from "./movement/compare.js";
 export {
   PLAN_SEGMENT_KINDS,
   describePlan,
@@ -1052,6 +1053,8 @@ export type {
   PlannedRecordCall,
 } from "./movement/plan.js";
 export type {
+  AssessNewDemonstrationsOptions,
+  NewDemonstrationsReport,
   CompareDemonstrationsOptions,
   DemonstrationComparison,
   DemonstrationComparisonReport,
@@ -1061,7 +1064,11 @@ export type {
   MovementCompareSummary,
   MovementControlServiceOptions,
   MovementQuarantineListResult,
+  MovementHygieneMode,
   MovementQuarantineRestoreSummary,
+  MovementRecordingHygiene,
+  MovementRecordingHygieneDataset,
+  MovementRecordingStopSummary,
   MovementReplaySummary,
   MovementTrainSummary,
 } from "./movement/control.js";

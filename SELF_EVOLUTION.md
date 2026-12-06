@@ -6,6 +6,54 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-06 (run 56, local): hygiene on record stop (`movement.record.stop { hygiene }`)
+
+**Audited:** the movement quarantine loop from run 54. `movement.compare`
+could flag and quarantine bad demonstrations, but only as a separate pass
+over the whole dataset, and its leave-one-out profile includes the new
+session's own episodes. A session full of the same glitch then vouches for
+itself: in the new test, 8 accidental flicks recorded on top of 6 clean
+drags are *not all* flagged by a merged leave-one-out, while scoring them
+against the 6 prior drags flags all 8.
+
+**Changed (additive):**
+- `compare.ts`: `assessNewDemonstrations(baseline, candidates, options)`
+  scores candidates against a profile fitted on the baseline only (gate
+  `"baseline"`). Labels the baseline cannot profile fall back to
+  leave-one-out over baseline plus the other candidates (gate
+  `"leave-one-out"`, disable with `fallbackLeaveOneOut: false`), else stay
+  `"unprofiled"`. The ranking was factored into a shared
+  `rankComparisons`.
+- `control.ts`: `movement.record.stop` takes `hygiene: "report" |
+  "quarantine"`, `maxScore` and `maxQuarantineFraction`. Params are
+  validated before the session is stopped, so a bad call does not consume
+  the recording. After persisting, the episode ids from `append.appended`
+  are grouped by dataset and only those are assessed. In quarantine mode
+  the cap is `max(1, floor(new × fraction))` per dataset: a single new
+  demo can always be set aside, but a session where most new demos look
+  abnormal is reported and left alone. The result has a `hygiene` block
+  (`datasets[].flagged/quarantined/skipped`, totals,
+  `describeRecordingHygiene` message). The new `MovementRecordingStopSummary`
+  type is mapped in `ControlPlaneResultMap` and exported from `index.ts`.
+
+**Test results:** new `record-hygiene.test.ts` (7 tests): the baseline-only
+vs merged leave-one-out contrast, the fallback and unprofiled gates, and
+over RPC: hygiene omitted by default, param validation not stopping the
+session, report mode (1/5 new flagged vs 8 prior, data untouched),
+quarantine mode (only the new flick moved, prior data intact, mark kept),
+the fraction cap skipping a 4/4-flagged session, and consent revoked
+mid-session (nothing appended, nothing assessed). `npm run build` ✅,
+`npm test` ✅ **754/754** (86 files), `typecheck:src` clean, full typecheck
+debt unchanged at 71.
+
+**New idea (logged to ROADMAP):** **Session drift alarm.** When hygiene
+flags most of a session (the case the cap skips), check whether the new
+episodes agree with each other but are shifted from the baseline. If so,
+report the shifted features and suggest a new label (`desk/drag-fast`)
+instead of treating it as glitches.
+
+---
+
 ## 2026-12-05 (run 55, local): `file.*` control-plane RPCs (`FileToolService`)
 
 **Audited:** the shared file-editing stack built over runs 49/52/53

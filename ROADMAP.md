@@ -450,12 +450,21 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       `quarantined` per label; `movement.quarantine.list/restore` undo it
       (restore refused for inactive grants). A `maxQuarantineFraction` cap
       (default 0.3) refuses to act on a dataset that looks wholesale abnormal.
-- [ ] **Hygiene on record stop**: `movement.record.stop { hygiene: "report" |
-      "quarantine" }` scores only the session's *new* episodes against a
-      profile fitted on the pre-existing ones (a fresh session can't drag the
-      profile toward its own glitches) and returns/applies the report per
-      dataset. This closes the "re-run compare after each recording" half of
-      the quarantine loop.
+- [x] **Hygiene on record stop** (run 56, `assessNewDemonstrations` in
+      `movement/compare.ts`): `movement.record.stop { hygiene: "report" |
+      "quarantine", maxScore?, maxQuarantineFraction? }` scores only the
+      session's *new* episodes per dataset against a profile fitted on the
+      pre-existing ones (gate `"baseline"`), falling back to leave-one-out
+      when no baseline can profile the label. The fraction cap is over the
+      new episodes (one may always go), so a session that is mostly
+      "abnormal" (likely a different movement) is reported, not quarantined.
+- [ ] **Session drift alarm**: when hygiene flags a large share of a
+      session's new demonstrations (the case the cap skips), compare the
+      new episodes' feature medians to the baseline's. If they are
+      internally consistent (low spread among themselves) but shifted, report
+      `drift: { features, shift }` and suggest recording under a new label
+      (e.g. `desk/drag-fast`) instead of treating it as glitches. This turns
+      the skip into an actionable "you're doing a different movement" message.
 - [ ] **Quarantine expiry**: quarantined episodes older than N days
       (`quarantineRetainDays`, shorter than `retainRawDays`) are purged by
       `prune`, so set-aside data doesn't linger just because nobody reviewed it.
