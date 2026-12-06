@@ -6,6 +6,58 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-06 (run 61, local): tool-result persistence (hermes-agent `tools/tool_result_storage.py` + `budget_config.py`)
+
+**Audited:** hermes-agent `tools/` for context-safety gaps. bee-agent can now
+compact long transcripts (run 57). But it had nothing that stops a single
+huge tool result, or a turn of many medium ones, from flooding the window
+in the first place. `file.read` caps its own output, and nothing else does.
+
+**Changed (additive, `src/shared/tool-result-storage.ts`):**
+- Layer 2 `maybePersistToolResult`: a result over the tool's threshold goes
+  to a `ToolResultSink`. The context then gets a `<persisted-output>` block
+  with a preview, the size and the file path. If the sink fails or is
+  missing, the result is truncated inline. Returns a typed `PersistOutcome`
+  (`inline` | `persisted` | `truncated`, sha256, threshold, error).
+- Layer 3 `enforceTurnBudget`: spills the largest not-yet-persisted results
+  until the turn fits. It does not mutate its input and returns a report
+  (`spilled`, `totalBefore/After`, `overBudget`).
+- Budget: `resolveToolThreshold` resolves pinned, then overrides, then
+  registry (capped at the default), then default. Read tools (`read_file`,
+  `file.read`, `Read`) are pinned to ∞. `budgetForContextWindow` scales the
+  limits down for small-context models (15% / 30% of the window, with
+  floors) and caps them at the defaults for large ones.
+- Additions over the reference:
+  - The preview keeps the head **and the tail** (the error is usually last).
+  - Cuts never split a surrogate pair.
+  - Tool-use ids become safe file names: traversal is neutralised, and a hash
+    suffix means two ids cannot collide.
+  - `FileToolResultSink` writes atomically: 0600 files in a 0700 dir,
+    content-addressed dedupe, and digests are invalidated on overwrite.
+  - The turn budget spills pinned reads last, which avoids the
+    persist→read→persist loop.
+  - An already-persisted block is never wrapped again.
+  - `parsePersistedOutput` lets other code recognise the blocks.
+  - `pruneToolResultDir` deletes by age first, then oldest files by total
+    size.
+- Exported from `src/index.ts`. Generic names are aliased, e.g.
+  `DEFAULT_TOOL_RESULT_SIZE_CHARS`.
+
+**Test results:** new `tool-result-storage.test.ts` (16 tests).
+`tsc -p tsconfig.src.json` clean. `npm run build` ✅. `npm test` ✅
+**831/831** (92 files) on three consecutive runs. One earlier full run had a
+single unrelated intermittent failure that did not reproduce. It is
+probably the known `gateway-transport` reconnect flake.
+
+**New idea (ROADMAP):** *Persisted-output aware compaction.* The compressor
+can now see `<persisted-output>` blocks via `parsePersistedOutput`. When
+compacting, it should collapse each one to a single line ("bash output, 412
+KB, saved at <path>") and add the path to `## Preserved Anchors`. The model
+then keeps a pointer to the full output after compaction, at almost no token
+cost. Today the preview is either kept verbatim or lost.
+
+---
+
 ## 2026-12-06 (run 60, local): ensemble disagreement as a replay confidence gate (`movement/confidence.ts`)
 
 **Audited:** the residual MLP shipped in run 59 and the `movement.replay`

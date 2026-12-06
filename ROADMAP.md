@@ -87,7 +87,8 @@ unchecked items are queued. Keep this richer than you found it each run.
       Next candidates: `insights.py`,
       `manual_compression_feedback.py`. Run 47 ported `tools/fuzzy_match.py`;
       further `tools/` candidates: `patch_parser.py` (V4A patches, DONE run 52),
-      `url_safety.py` (SSRF guard, DONE run 50), `ansi_strip.py`.
+      `url_safety.py` (SSRF guard, DONE run 50), `ansi_strip.py`,
+      `tool_result_storage.py` (DONE run 61), `schema_sanitizer.py`.
 - [x] **Context compaction** (`shared/context-compressor.ts`) — run 57.
       Port of hermes `context_compressor.py`: tool-output pruning pre-pass
       (dedupe, one-liners, JSON-safe arg shrinking, screenshot strip),
@@ -98,6 +99,20 @@ unchecked items are queued. Keep this richer than you found it each run.
       anti-thrashing. Added: injected summarizer, typed `CompressionResult`,
       re-redaction of summarizer output, `## Preserved Anchors` coverage
       check for tool-touched files the summary forgot.
+- [x] **Tool-result persistence** (`shared/tool-result-storage.ts`) — run 61.
+      Port of hermes `tool_result_storage.py` + `budget_config.py`: per-result
+      persist-with-preview, per-turn aggregate budget, context-scaled budget,
+      pinned read tools; head+tail preview, safe ids, dedupe sink, retention.
+- [ ] Wire tool-result persistence into the tool loop (when one exists) and
+      `file.*`/background-task output: `FileToolResultSink` under
+      `<stateDir>/<session>/tool-results`, `budgetForContextWindow(model
+      window)`, `enforceTurnBudget` after each assistant turn's tool results,
+      `pruneToolResultDir` on session close / daily cron; let `file.read`
+      read the sink dir even when it sits outside the workspace root.
+- [ ] **Persisted-output aware compaction**: in `ContextCompressor`'s
+      pre-pass, collapse `<persisted-output>` blocks (via
+      `parsePersistedOutput`) to a one-liner and add their paths to
+      `## Preserved Anchors` so pointers to full outputs survive compaction.
 - [ ] Wire `ContextCompressor` into the orchestrator turn loop: feed
       provider usage via `updateFromUsage`, compact when `shouldCompress`,
       use `classifyApiError(...).shouldCompress` (context_overflow) as an
