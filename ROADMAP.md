@@ -128,6 +128,20 @@ unchecked items are queued. Keep this richer than you found it each run.
       orchestrator turn loop (one tracker per session, persisted next to the
       transcript), expose `usage.summary` RPC and a status-line segment
       (`$0.42 · cache 81%`), and surface `cacheBreak` events as warnings.
+- [x] **Credential pool** (`shared/credential-pool.ts`) — run 68. Port of
+      hermes `credential_pool.py` core: multi-key rotation, 401/429 cooldowns,
+      provider reset parsing, terminal-OAuth DEAD state, four strategies, soft
+      leases, 0600 file store, `runWithCredential`, `nextRecoveryAt`, redacted
+      `describe()`, numbered env seeding.
+- [ ] Wire `CredentialPool` into `forwardAnthropicMessagesRequest` and the
+      anthropic client (`runWithCredential` around each request, pool seeded
+      from `ANTHROPIC_API_KEY[_N]`), plus `credentials.list/add/remove/reset`
+      RPCs that return `describe()` only.
+- [ ] **Recovery-aware scheduling**: on `CredentialPoolExhaustedError`, park
+      cron/orchestrator jobs until `retryAt` + jitter and announce it on the
+      session stream, rather than failing them. Feed `RateLimitTracker`
+      headers so a key whose remaining requests hit 0 is marked exhausted
+      (with the header's reset time) *before* it returns 429.
 - [ ] **Cache-break root-causing**: when `UsageTracker` reports a
       `cacheBreak`, diff the request prefix (tools → system → messages) the
       break turn sent against the previous turn's, using stored sha256 per

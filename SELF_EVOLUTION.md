@@ -6,6 +6,54 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-07 (run 68, local): credential pool — multi-key rotation with cooldowns (`shared/credential-pool.ts`)
+
+**Audited:** hermes-agent `agent/credential_pool.py` (2208 lines). bee-agent had
+no way to hold more than one API key per provider: a single 429/402 on the
+one key stopped all work until a human stepped in. Ported the
+provider-agnostic core. The OAuth refresh and auth-store sync paths are
+hermes/provider-specific and were left out.
+
+**Changes (additive, new module + index exports):**
+- `CredentialPool` with hermes semantics: statuses ok/exhausted/dead; 401 →
+  5 min cooldown, 429/402/other → 1 h, unless the provider gives a reset time
+  (`reset_at`/`resets_at`/`retry_until` as epoch s/ms/ISO, or a
+  "retry after 30s" / "quotaResetDelay: 1500ms" / "resets in 4hr 5min" hint in
+  the message). A 401 with a terminal OAuth reason (`token_revoked`,
+  `invalid_grant`, …) makes the key DEAD, so it never comes back on a timer.
+  Manually added dead keys are pruned after 24 h. Strategies are
+  fill_first, round_robin (priorities renumbered), least_used, and random
+  (injected RNG). Soft leases have a per-key cap. Also `resetStatuses`,
+  `addEntry` (rejects duplicates), `removeIndex`, and `resolveTarget`
+  (id / unique case-insensitive label / 1-based index).
+- Persistence: `CredentialPoolStore`, `MemoryCredentialPoolStore`, and
+  `FileCredentialPoolStore`, which keeps one JSON file for all providers,
+  writes it atomically with mode 0600 through a serialized chain, and
+  drops malformed entries on load. Pool writes are queued; `flush()` awaits
+  them and surfaces the first failure.
+- Beyond hermes: `nextRecoveryAt()` gives the earliest time an exhausted key
+  recovers, so callers can wait instead of failing. `runWithCredential(pool,
+  fn)` leases a key, retries on the next one after a rotatable failure
+  (401/402/429 by default, pluggable classifier), marks the exact key by id
+  so concurrent rotation can't blame the wrong key, and throws
+  `CredentialPoolExhaustedError { retryAt }`. `describe()` is a redacted view
+  (fingerprint `sk-…1111#3f9c2d`, never the secret). `seedFromEnv` also reads
+  numbered siblings (`ANTHROPIC_API_KEY_2…_9`), resets status when a secret
+  rotates, and prunes env entries whose variable vanished.
+
+**Test results:** 26 new tests (`credential-pool.test.ts`). `npm run build` ✅.
+`npm test` ✅ **922/922** across 98 files. No new typecheck errors in
+touched files.
+
+**New idea (ROADMAP):** *Recovery-aware scheduling.* When `runWithCredential`
+throws with `retryAt`, the cron/orchestrator layer should not fail the job.
+It should park it until `retryAt` (plus jitter) and say so in the session
+stream ("all 3 Anthropic keys rate-limited; resuming 14:05"). Pair this with
+`RateLimitTracker` headers to mark a key exhausted *before* it 429s, when
+remaining requests drop to 0.
+
+---
+
 ## 2026-12-07 (run 67, local): coverage novelty — k-NN corner-gap check (`movement/mlp-model.ts`, `movement/confidence.ts`)
 
 **Audited:** the run-60 confidence gate. Its `extrapolation` signal is a
