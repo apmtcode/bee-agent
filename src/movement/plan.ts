@@ -1,4 +1,5 @@
 import type { GestureQuota } from "./gesture-counter.js";
+import type { LearningCurveAnalysis, LearningCurveVerdict } from "./learning-curve.js";
 import type { MovementCandidateScore, MovementPromotionRecord } from "./promotion.js";
 import type { MovementSegmentKind } from "./segment.js";
 
@@ -48,9 +49,24 @@ export type DemonstrationPlanOptions = {
   maxTarget?: number;
   /** New demonstrations (as a fraction of the label) that make a retrain worthwhile. Default 0.2. */
   retrainFraction?: number;
+  /**
+   * Per-label learning curves (`analyzeLearningCurves`). A "record-more" curve
+   * with a target raises the label's target to `demonstrationsForTarget`
+   * (capped); a "plateau"/"unreachable" curve adds `advice: "try-another-kind"`.
+   */
+  learningCurves?: readonly LearningCurveAnalysis[];
 };
 
-export type DemonstrationPlanReason = "coverage" | "plausibility" | "uncertain-winner" | "untrained";
+export type DemonstrationPlanReason = "coverage" | "plausibility" | "uncertain-winner" | "untrained" | "learning-curve";
+
+/** Compact learning-curve summary carried on a label plan. */
+export type LabelLearningCurveSummary = {
+  candidate: string;
+  verdict: LearningCurveVerdict;
+  predictedErrorPx?: number;
+  asymptotePx?: number;
+  demonstrationsForTarget?: number;
+};
 
 export type LabelDemonstrationPlan = {
   label: string;
@@ -72,6 +88,10 @@ export type LabelDemonstrationPlan = {
   newSinceTraining?: number;
   /** True when the record lacks this label or `newSinceTraining` passed `retrainFraction`. */
   retrainSuggested: boolean;
+  /** Present when a learning curve was supplied for this label. */
+  learningCurve?: LabelLearningCurveSummary;
+  /** "try-another-kind" when the label's learning curve plateaued or cannot reach the target. */
+  advice?: "try-another-kind";
 };
 
 export type PlannedRecordCall = {
@@ -144,6 +164,17 @@ export function planDemonstrations(
       }
     }
 
+    const curve = options.learningCurves?.find((c) => c.label === label);
+    let advice: LabelDemonstrationPlan["advice"];
+    if (curve?.verdict === "plateau" || curve?.verdict === "unreachable") advice = "try-another-kind";
+    if (curve?.verdict === "record-more" && curve.demonstrationsForTarget !== undefined) {
+      const curveTarget = Math.min(maxTarget, curve.demonstrationsForTarget);
+      if (curveTarget > target && curveTarget > episodes) {
+        target = curveTarget;
+        reasons.push("learning-curve");
+      }
+    }
+
     const trained = record?.labels.includes(label) ?? false;
     let newSinceTraining: number | undefined;
     let retrainSuggested = false;
@@ -175,6 +206,8 @@ export function planDemonstrations(
       ...(uncertainty ? { uncertainty } : {}),
       ...(newSinceTraining !== undefined ? { newSinceTraining } : {}),
       retrainSuggested,
+      ...(curve ? { learningCurve: summarizeCurve(curve) } : {}),
+      ...(advice ? { advice } : {}),
     });
   }
 
@@ -217,13 +250,25 @@ export function describePlan(plan: DemonstrationPlan): string {
         .map((l) => l.label)
         .join(", ")}).`
     : "";
+  const stuck = plan.labels.filter((l) => l.advice === "try-another-kind").map((l) => l.label);
+  const advice = stuck.length > 0 ? ` Plateaued — try another model kind (${stuck.join(", ")}).` : "";
   if (plan.ready) {
-    return `${head}all ${plan.labels.length} labels covered (${plan.folds}-fold CV, ≥${plan.minPerFold}/fold).${retrain}`;
+    return `${head}all ${plan.labels.length} labels covered (${plan.folds}-fold CV, ≥${plan.minPerFold}/fold).${retrain}${advice}`;
   }
   const parts = plan.labels
     .filter((l) => l.needed > 0)
     .map((l) => `${l.label} ${l.episodes}/${l.target} (+${l.needed}: ${l.reasons.join(", ")})`);
-  return `${head}${plan.totalNeeded} more demonstrations needed — ${parts.join("; ")}.${retrain}`;
+  return `${head}${plan.totalNeeded} more demonstrations needed — ${parts.join("; ")}.${retrain}${advice}`;
+}
+
+function summarizeCurve(curve: LearningCurveAnalysis): LabelLearningCurveSummary {
+  return {
+    candidate: curve.candidate,
+    verdict: curve.verdict,
+    ...(curve.predictedErrorPx !== undefined ? { predictedErrorPx: curve.predictedErrorPx } : {}),
+    ...(curve.asymptotePx !== undefined ? { asymptotePx: curve.asymptotePx } : {}),
+    ...(curve.demonstrationsForTarget !== undefined ? { demonstrationsForTarget: curve.demonstrationsForTarget } : {}),
+  };
 }
 
 function buildRecordCalls(labels: LabelDemonstrationPlan[]): PlannedRecordCall[] {

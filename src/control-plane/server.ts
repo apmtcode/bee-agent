@@ -28,6 +28,7 @@ import {
   isMovementControlMethod,
   MovementControlError,
   type MovementAuditTailSummary,
+  type MovementLearningCurveSummary,
   type MovementCompareSummary,
   type MovementRecordingStopSummary,
   type MovementControlService,
@@ -116,6 +117,7 @@ export interface ControlPlaneResultMap {
   "movement.generate": MovementGenerateSummary;
   "movement.compare": MovementCompareSummary;
   "movement.plan": DemonstrationPlan;
+  "movement.learningCurve": MovementLearningCurveSummary;
   "movement.quarantine.list": MovementQuarantineListResult;
   "movement.quarantine.restore": MovementQuarantineRestoreSummary;
   "movement.audit.verify": AuditTrailVerification;

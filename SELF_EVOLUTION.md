@@ -6,6 +6,57 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-06 (run 63, local): learning-curve extrapolation (`movement/learning-curve.ts`)
+
+**Audited:** the demonstration planner (`plan.ts`, run 51) against the
+ROADMAP item "Learning-curve extrapolation". The planner knew how many
+demonstrations CV coverage needs, and when two kinds are tied. It could not
+tell whether more recording would lower the error at all. So it could ask
+the operator for demonstrations that do nothing.
+
+**Changes (additive):**
+- `measureLearningCurve(candidate, episodes)`: k-fold CV in which each
+  training fold is cut to nested subsamples (25/50/75/100%). Order comes from
+  an FNV hash of the episode id, so subsamples are not biased toward the
+  oldest demos. Fractions that round to the same size are merged.
+- `fitPowerLaw`: fits `error(n) = a·n^-b + c` with a grid over the asymptote
+  `c` and log-linear least squares for `a, b`. It must beat a constant fit or
+  it reports `flat`. Helpers: `predictPowerLaw`, `demonstrationsForError`.
+- `analyzeLearningCurve(s)`: returns the predicted error, the asymptote, the
+  reducible fraction, `demonstrationsForTarget` and `demonstrationsToHalveGap`.
+  Verdict is one of `insufficient-data` | `target-met` | `record-more` |
+  `plateau` | `unreachable`, plus a one-line message.
+- `planDemonstrations({ learningCurves })`: a `record-more` curve raises the
+  label's target, capped at `maxTarget`, with new reason `learning-curve`.
+  `plateau` or `unreachable` sets `advice: "try-another-kind"`. Every label
+  gets a `learningCurve` summary and `describePlan` names plateaued labels.
+- New RPC `movement.learningCurve` { labels, model, candidate, folds,
+  fractions, targetErrorPx, plateauFraction }. The candidate defaults to the
+  label's promoted route, then the record winner, then regression. It is
+  gated by `allowTrainingExport`. `movement.plan { learningCurve: true }`
+  feeds the curves into the plan. Typed in `ControlPlaneResultMap` and
+  exported from `index.ts`.
+
+**What it reports on the synthetic direction-styled drags (20 demos, 4
+folds):** template is flat at ~22.6 px whatever the training size, so its
+verdict is plateau and more data won't help. Regression falls 8.0 → 1.0 → 0.9
+→ 0.7 px and has mostly converged.
+
+**Tests:** +9 in `learning-curve.test.ts` (power-law recovery, flat and
+too-few-sizes cases, target inversion, nested deterministic sizes, the
+verdicts on real CV data, planner integration, RPC + validation + consent
+gate). `tsc -p tsconfig.src.json` ✅. `npm run build` ✅. `npm test`: 845/845
+on 4 of 5 full runs. One run had a single failure that I couldn't reproduce
+in three more runs. The new tests are deterministic, so it is most likely the
+known `gateway-transport` flake.
+
+**New idea (ROADMAP):** *Curve-guided candidate search*: when a label's
+curve plateaus, automatically run the curve for each other registry
+candidate on that label. Recommend the kind with the lowest asymptote (not
+the lowest current error), because the kind that wins at 10 demos is often
+not the one that wins at 50. Feed that into per-label promotion as a
+tie-breaker.
+
 ## 2026-12-06 (run 62, local): persisted-output aware compaction (`shared/context-compressor.ts`)
 
 **Audited:** the seam between run 61 (`tool-result-storage.ts`) and run 57

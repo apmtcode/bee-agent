@@ -517,10 +517,18 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       noise) ask for `n·(noise/gap)²`, capped. `newSinceTraining` and
       `retrainSuggested` handle staleness. Emits grouped `movement.record.start`
       calls with `until` quotas.
-- [ ] **Learning-curve extrapolation**: CV on nested subsamples (25/50/75/100%)
-      per label, fit `error(n) = a·n^-b + c`, and report demonstrations needed
-      for a target px error and the asymptote `c`. When `c` ≈ current error,
-      the planner says "try another model kind" instead of "record more".
+- [x] **Learning-curve extrapolation** — run 63 (`movement/learning-curve.ts`).
+      Nested-subsample CV per label, power-law fit `a·n^-b + c`, verdicts
+      (record-more / plateau / unreachable / target-met), `movement.learningCurve`
+      RPC, `movement.plan { learningCurve: true }` raises targets or advises
+      `try-another-kind`.
+- [ ] **Curve-guided candidate search**: on a plateau/unreachable verdict,
+      run the curve for every other registry candidate on that label and
+      recommend the kind with the lowest *asymptote* (not current error);
+      use it as a per-label promotion tie-breaker.
+- [ ] **Curve bootstrap intervals**: resample held-out episodes to put a
+      confidence band on `demonstrationsForTarget`, and plan to the upper
+      bound so the operator isn't asked twice.
 - [ ] CLI `movement plan` rendering `describePlan` plus a one-keystroke
       "start the suggested recording" action.
 - [ ] Real OS adapters behind the interfaces: macOS `CGEventTap` source /

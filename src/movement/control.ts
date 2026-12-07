@@ -35,6 +35,7 @@ import {
 import type { SafeActuatorReleaseReport } from "./safe-actuator.js";
 import type { MovementGenerateRequest, MovementModel } from "./model.js";
 import {
+  MOVEMENT_CANDIDATE_REGISTRY,
   resolveMovementCandidates,
   trainAndPromoteMovementModel,
   type MovementCandidate,
@@ -50,6 +51,7 @@ import type { InputEventSource } from "./source.js";
 import type { MovementSegmentKind } from "./segment.js";
 import type { GestureQuota } from "./gesture-counter.js";
 import { planDemonstrations, quotaForBaseLabel, type DemonstrationPlan } from "./plan.js";
+import { analyzeLearningCurve, type LearningCurveAnalysis, type LearningCurveOptions } from "./learning-curve.js";
 import {
   MovementConsentError,
   type FileMovementDatasetStore,
@@ -261,11 +263,21 @@ export const MOVEMENT_CONTROL_METHODS = [
   "movement.replay",
   "movement.compare",
   "movement.plan",
+  "movement.learningCurve",
   "movement.quarantine.list",
   "movement.quarantine.restore",
   "movement.audit.verify",
   "movement.audit.tail",
 ] as const;
+
+export type MovementLearningCurveSummary = {
+  /** Promotion record whose per-label winners chose the candidates, if any. */
+  modelName?: string;
+  curves: LearningCurveAnalysis[];
+  /** Labels whose curve plateaued or cannot reach the target. */
+  tryAnotherKind: string[];
+  message: string;
+};
 
 export type MovementCompareSummary = DemonstrationComparisonReport & {
   dataset: string;
@@ -404,6 +416,8 @@ export class MovementControlService {
         return await this.restoreQuarantine(params);
       case "movement.plan":
         return await this.buildPlan(params);
+      case "movement.learningCurve":
+        return await this.learningCurves(params);
       case "movement.audit.verify":
         return await this.verifyAudit();
       case "movement.audit.tail":
@@ -497,12 +511,83 @@ export class MovementControlService {
       datasets = datasets.filter((d) => wanted.has(d.label));
       if (record) record = { ...record, labels: record.labels.filter((l) => wanted.has(l)) };
     }
+    const withCurves = optionalBoolean(params, "learningCurve") === true;
+    const curves = withCurves ? (await this.learningCurves(params, record, datasets.map((d) => d.label))).curves : undefined;
     return planDemonstrations(datasets, record, {
       folds,
       minPerFold: optionalPositive(params, "minPerFold"),
       maxTarget: optionalPositive(params, "maxTarget"),
       retrainFraction,
+      ...(curves ? { learningCurves: curves } : {}),
     });
+  }
+
+  /**
+   * Nested-subsample learning curves per label (`learning-curve.ts`). The
+   * candidate is `candidate` when given, else the label's promoted route (or
+   * the record's winner) when `model` names a record, else "regression".
+   * Gated by `allowTrainingExport` like training: it fits models on the data.
+   */
+  private async learningCurves(
+    params: Params,
+    preloadedRecord?: MovementPromotionRecord,
+    preselectedLabels?: string[],
+  ): Promise<MovementLearningCurveSummary> {
+    let record = preloadedRecord;
+    const modelName = optionalString(params, "model");
+    if (!record && modelName !== undefined) {
+      const name = validModelName(this.store, modelName);
+      record = await this.store.loadPromotionRecord<MovementPromotionRecord>(name);
+      if (!record) throw new MovementControlError("NOT_FOUND", `no promoted movement model: ${name}`);
+    }
+    const candidateName = optionalString(params, "candidate");
+    let explicit: MovementCandidate | undefined;
+    if (candidateName !== undefined) {
+      try {
+        explicit = resolveMovementCandidates([candidateName])[0];
+      } catch (error) {
+        throw new MovementControlError("INVALID_REQUEST", (error as Error).message);
+      }
+    }
+    const fractions = params?.fractions;
+    if (
+      fractions !== undefined &&
+      (!Array.isArray(fractions) ||
+        fractions.length === 0 ||
+        fractions.some((f) => typeof f !== "number" || !(f > 0) || f > 1))
+    ) {
+      throw new MovementControlError("INVALID_REQUEST", "fractions must be a non-empty array of numbers in (0, 1]");
+    }
+    const curveFolds = optionalPositive(params, "folds");
+    if (curveFolds !== undefined && (!Number.isInteger(curveFolds) || curveFolds < 2)) {
+      throw new MovementControlError("INVALID_REQUEST", "folds must be an integer ≥ 2");
+    }
+    const plateauFraction = optionalNumber(params, "plateauFraction");
+    if (plateauFraction !== undefined && (plateauFraction < 0 || plateauFraction >= 1)) {
+      throw new MovementControlError("INVALID_REQUEST", "plateauFraction must be in [0, 1)");
+    }
+    const options: LearningCurveOptions = {
+      ...(fractions ? { fractions: fractions as number[] } : {}),
+      ...(curveFolds !== undefined ? { folds: curveFolds } : {}),
+      ...(plateauFraction !== undefined ? { plateauFraction } : {}),
+      targetErrorPx: optionalPositive(params, "targetErrorPx"),
+    };
+    const labels = preselectedLabels ?? optionalStringArray(params, "labels");
+    const episodes = await this.store.loadTrainingEpisodes(labels);
+    const present = [...new Set(episodes.map((e) => e.label))].sort();
+    const pick = (label: string): MovementCandidate => {
+      if (explicit) return explicit;
+      const names = [record?.routes?.[label]?.candidate, record?.winner.name, "regression"];
+      for (const n of names) if (n && MOVEMENT_CANDIDATE_REGISTRY[n]) return MOVEMENT_CANDIDATE_REGISTRY[n]!;
+      return MOVEMENT_CANDIDATE_REGISTRY.regression!;
+    };
+    const curves = present.map((label) => analyzeLearningCurve(pick(label), label, episodes, options));
+    const tryAnotherKind = curves.filter((c) => c.verdict === "plateau" || c.verdict === "unreachable").map((c) => c.label);
+    const message =
+      curves.length === 0
+        ? "no movement demonstrations to fit learning curves on"
+        : curves.map((c) => c.message).join("\n");
+    return { ...(record ? { modelName: record.name } : {}), curves, tryAnotherKind, message };
   }
 
   private async stopRecording(params: Params): Promise<MovementRecordingStopSummary> {

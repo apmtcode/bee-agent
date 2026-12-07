@@ -1170,6 +1170,7 @@ export type {
   DemonstrationPlanOptions,
   DemonstrationPlanReason,
   LabelDemonstrationPlan,
+  LabelLearningCurveSummary,
   PlannedRecordCall,
 } from "./movement/plan.js";
 export type {
@@ -1193,5 +1194,23 @@ export type {
   MovementGenerateSummary,
   MovementReplayAudit,
   MovementAuditTailSummary,
+  MovementLearningCurveSummary,
   MovementTrainSummary,
 } from "./movement/control.js";
+export {
+  DEFAULT_LEARNING_CURVE_FRACTIONS,
+  analyzeLearningCurve,
+  analyzeLearningCurves,
+  demonstrationsForError,
+  describeLearningCurve,
+  fitPowerLaw,
+  measureLearningCurve,
+  predictPowerLaw,
+} from "./movement/learning-curve.js";
+export type {
+  LearningCurveAnalysis,
+  LearningCurveOptions,
+  LearningCurvePoint,
+  LearningCurveVerdict,
+  PowerLawFit,
+} from "./movement/learning-curve.js";
