@@ -6,6 +6,53 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-07 (run 66, local): token usage + cost accounting (`shared/usage-tracker.ts`)
+
+**Audited:** `claw-code/rust/crates/runtime/src/` for capabilities bee-agent
+lacks. bee-agent had no token or cost accounting at all; `usage.rs`
+(TokenUsage, ModelPricing, UsageTracker, summary lines) fills that gap. Its
+pricing table is stale (Opus at $15/$75, three substring families), so the
+port uses current first-party rates instead.
+
+**Changes (additive):**
+- `CLAUDE_PRICING`, a table of first-party rates as of 2026-11-03 (Fable /
+  Mythos 5.x, Opus 5.5 → 4, Sonnet 5.5 → 4, Haiku 5.5 / 4.5). Cache writes
+  cost 1.25× input, cache reads 0.1× unless the model has its own price
+  (Opus 5.5 / Fable 5.2 $0.20, Sonnet 5.5 $0.10). It includes fast-mode rates
+  and the Haiku 5.5 >100K-prompt tier.
+- `normalizeModelId` + `resolveModelPricing`: provider prefixes
+  (`us.anthropic.`), `@date`, `-YYYYMMDD`, `-v1:0` and `-fast` suffixes are
+  stripped; exact match wins, then the longest `-`-delimited prefix, so
+  `claude-opus-4-1-…` never prices as `claude-opus-4`. Overrides come first.
+  Unknown models fall back to the default and are flagged `estimated` (the
+  claw-code `pricing=estimated-default` behaviour).
+- `normalizeUsage` reads Anthropic snake_case, OpenAI usage (cached tokens
+  split out of `prompt_tokens`) and camelCase, and clamps junk values.
+- `UsageTracker`: latest/cumulative/turns (claw-code parity), `fromEntries`
+  (≈ `from_session`), per-model buckets, `cacheReport` (hit ratio, net
+  savings against an uncached baseline, negative when writes are never read),
+  and a **cache-break detector**: a turn with zero cache reads after earlier
+  reads on the same model, with a prompt of at least 1024 tokens. That is the
+  signature of a silent prefix invalidator. It also has an optional USD budget
+  (`warnAt` crossings fire once each, `exceeded` fires once), `wouldExceed`
+  preflight and `remainingUsd`, plus claw-code-style `summaryLines`.
+  Exported from `src/index.ts`.
+
+**Tests:** `usage-tracker.test.ts` (19 tests): id normalization, prefix
+precedence, overrides, derived and explicit cache rates, fast and long-prompt
+tiers, the claw-code cost breakdown, three usage shapes plus junk, cumulative
+tracking, per-model split with estimated flag, cache savings (positive and
+negative), cache breaks (per model, tiny prompts ignored), budget events and
+preflight, transcript rebuild. `typecheck:src` ✅, build ✅, full suite ✅
+**887/887** (96 files).
+
+**New idea (logged to ROADMAP):** cache-break root-causing. When a break is
+detected, diff per-block sha256 hashes of the request prefix (tools → system
+→ messages) against the previous turn and name the first changed block, so a
+cost alarm becomes a fix. Also logged: budget-aware model downshift.
+
+---
+
 ## 2026-12-07 (run 65, local): session drift alarm (`movement/drift.ts`)
 
 **Audited:** the movement hygiene path (`compare.ts` `assessNewDemonstrations`

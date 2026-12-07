@@ -118,6 +118,24 @@ unchecked items are queued. Keep this richer than you found it each run.
       ingestion, plugin tools, the Anthropic proxy) and `recoverToolSchemas`
       into the provider retry path: on a 400 classified as a schema
       rejection, retry once with the recovered tools, never twice.
+- [x] **Token usage + cost accounting** (`shared/usage-tracker.ts`) — run 66.
+      Port of claw-code `runtime/src/usage.rs` with a current Claude pricing
+      table (as of 2026-11-03; fast-mode and Haiku 5.5 long-prompt tiers,
+      Bedrock/Vertex id normalization), Anthropic/OpenAI/camelCase usage
+      normalization, per-model buckets, cache hit ratio + net savings, a
+      cache-break detector, and a USD budget with warn/exceeded events.
+- [ ] Wire `UsageTracker` into `forwardAnthropicMessagesRequest` / the
+      orchestrator turn loop (one tracker per session, persisted next to the
+      transcript), expose `usage.summary` RPC and a status-line segment
+      (`$0.42 · cache 81%`), and surface `cacheBreak` events as warnings.
+- [ ] **Cache-break root-causing**: when `UsageTracker` reports a
+      `cacheBreak`, diff the request prefix (tools → system → messages) the
+      break turn sent against the previous turn's, using stored sha256 per
+      block, and name the first changed block ("system[0] changed: contains a
+      timestamp", "tool list order changed"). Turns a cost alarm into a fix.
+- [ ] **Budget-aware model downshift**: when `wouldExceed(estimate)` is
+      true for the next request, let policy pick a cheaper model or lower
+      effort for subagent work instead of failing, logged as a decision.
 - [ ] **Schema capability probes**: on first contact with a
       (provider, model) endpoint, send a 1-token canary request whose tool
       uses each risky construct (nullable union, `$ref`+`default`,
