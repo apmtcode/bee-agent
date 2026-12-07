@@ -16,7 +16,10 @@ import {
   buildSummaryPrompt,
   computeThresholdTokens,
   deriveAutoFocusTopic,
+  collectPersistedOutputPaths,
   ensureAnchorCoverage,
+  formatPersistedPointer,
+  parsePersistedPointer,
   estimateMessageTokens,
   findTailCut,
   isContextSummaryContent,
@@ -31,6 +34,7 @@ import {
   type CompressorMessage,
   type SummaryRequest,
 } from "./context-compressor.js";
+import { buildPersistedMessage, generateToolResultPreview } from "./tool-result-storage.js";
 
 const big = (label: string, n = 4000) => `${label} `.repeat(Math.ceil(n / (label.length + 1))).slice(0, n);
 
@@ -444,5 +448,85 @@ describe("ContextCompressor.compress", () => {
 
   it("rejects a non-positive context length", () => {
     expect(() => new ContextCompressor({ contextLength: 0, summarize: async () => "" })).toThrow(RangeError);
+  });
+});
+
+describe("persisted-output aware compaction (bee-agent extension)", () => {
+  const persistedBlock = (path: string, chars = 120_000) =>
+    buildPersistedMessage(generateToolResultPreview(big("huge-log-line", chars), 400), chars, path);
+
+  it("formats and parses pointers, rejecting look-alikes", () => {
+    const line = formatPersistedPointer("terminal", "/state/s1/tool-results/call_a.txt", 123_456);
+    expect(line).toBe("[terminal] full output persisted (123,456 chars) at: /state/s1/tool-results/call_a.txt");
+    expect(parsePersistedPointer(line)).toEqual({ tool: "terminal", path: "/state/s1/tool-results/call_a.txt", originalChars: 123_456 });
+    expect(parsePersistedPointer("[terminal] ran `ls` -> exit 0")).toBeNull();
+    expect(formatPersistedPointer("x", "/a\nb", 1)).not.toContain("\n");
+  });
+
+  it("collapses old <persisted-output> blocks to a pointer that keeps the path, leaves the tail verbatim", () => {
+    const oldBlock = persistedBlock("/state/s1/tool-results/call_old.txt");
+    const tailBlock = persistedBlock("/state/s1/tool-results/call_new.txt", 90_000);
+    const msgs: CompressorMessage[] = [
+      { role: "user", content: "run tests" },
+      call("old", "terminal", { command: "npm test" }),
+      result("old", oldBlock),
+      { role: "user", content: "again" },
+      call("new", "terminal", { command: "npm test -- --verbose" }),
+      result("new", tailBlock),
+    ];
+    const { messages, pruned } = pruneOldToolResults(msgs, { protectTailCount: 2 });
+    expect(messages[2]!.content).toBe("[terminal] full output persisted (120,000 chars) at: /state/s1/tool-results/call_old.txt");
+    expect(messages[5]!.content).toBe(tailBlock);
+    expect(pruned).toBe(1);
+    expect(collectPersistedOutputPaths(messages)).toEqual([
+      "/state/s1/tool-results/call_old.txt",
+      "/state/s1/tool-results/call_new.txt",
+    ]);
+  });
+
+  it("anchors persisted paths the summary forgot (verbatim match only) without disturbing file anchors", () => {
+    const turns: CompressorMessage[] = [
+      call("a", "file.edit", { path: "src/auth/session.ts" }),
+      result("a", "ok"),
+      call("b", "terminal", { command: "npm test" }),
+      result("b", formatPersistedPointer("terminal", "/state/s1/tool-results/call_b.txt", 50_000)),
+    ];
+    const forgot = ensureAnchorCoverage("Edited session.ts; tests produced call_b.txt output.", turns);
+    expect(forgot.missing).toEqual([]);
+    expect(forgot.persistedMissing).toEqual(["/state/s1/tool-results/call_b.txt"]);
+    expect(forgot.summary).toContain(PRESERVED_ANCHORS_HEADING);
+    expect(forgot.summary).toContain("Full tool outputs persisted to disk");
+    expect(forgot.summary).toContain("- /state/s1/tool-results/call_b.txt");
+    expect(forgot.summary).not.toContain("Files touched by tools");
+
+    const named = ensureAnchorCoverage("session.ts; full log at /state/s1/tool-results/call_b.txt", turns);
+    expect(named.persistedMissing).toEqual([]);
+    expect(named.summary).not.toContain(PRESERVED_ANCHORS_HEADING);
+  });
+
+  it("fallback summary lists persisted outputs", () => {
+    const s = buildFallbackSummary([
+      { role: "user", content: "build" },
+      call("a", "terminal", { command: "npm run build" }),
+      result("a", persistedBlock("/state/s1/tool-results/call_a.txt")),
+    ]);
+    expect(s).toContain("Full tool outputs persisted to disk");
+    expect(s).toContain("- /state/s1/tool-results/call_a.txt");
+  });
+
+  it("compress() reports persisted paths in anchorsAdded and keeps them in the summary", async () => {
+    const { c, requests } = compressor();
+    const msgs = transcript(10);
+    msgs[11] = result("c2", persistedBlock("/state/s1/tool-results/c2.txt", 3000));
+    msgs[15] = result("c3", persistedBlock("/state/s1/tool-results/c3.txt", 3000));
+    const res = await c.compress(msgs);
+    expect(res.status).toBe("compressed");
+    const summaryMsg = res.messages.find((m) => isContextSummaryContent(m.content));
+    const text = String(summaryMsg?.content ?? "");
+    const covered = ["/state/s1/tool-results/c2.txt", "/state/s1/tool-results/c3.txt"].filter((p) => text.includes(p));
+    expect(covered.length).toBeGreaterThan(0);
+    for (const p of covered) expect(res.anchorsAdded).toContain(p);
+    // The summarizer saw the pointer (path intact), not a lossy one-liner.
+    expect(requests.some((r) => JSON.stringify(r).includes("/state/s1/tool-results/c2.txt"))).toBe(true);
   });
 });

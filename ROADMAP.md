@@ -109,10 +109,16 @@ unchecked items are queued. Keep this richer than you found it each run.
       window)`, `enforceTurnBudget` after each assistant turn's tool results,
       `pruneToolResultDir` on session close / daily cron; let `file.read`
       read the sink dir even when it sits outside the workspace root.
-- [ ] **Persisted-output aware compaction**: in `ContextCompressor`'s
-      pre-pass, collapse `<persisted-output>` blocks (via
-      `parsePersistedOutput`) to a one-liner and add their paths to
-      `## Preserved Anchors` so pointers to full outputs survive compaction.
+- [x] **Persisted-output aware compaction** — run 62. Pre-pass collapses
+      `<persisted-output>` blocks to `[tool] full output persisted (N chars)
+      at: <path>`; unnamed paths go to `## Preserved Anchors` (verbatim-only)
+      and the fallback summary; reported in `anchorsAdded`.
+- [ ] **Pointer liveness check on rehydration**: before resuming a compacted
+      transcript, stat each persisted pointer (`collectPersistedOutputPaths`);
+      rewrite pointers whose file `pruneToolResultDir` removed to
+      `[tool] full output expired (N chars) — re-run to regenerate`, and add
+      `expiredPointers` to `CompressionResult`. Optionally have
+      `pruneToolResultDir` skip files still referenced by a live session.
 - [ ] Wire `ContextCompressor` into the orchestrator turn loop: feed
       provider usage via `updateFromUsage`, compact when `shouldCompress`,
       use `classifyApiError(...).shouldCompress` (context_overflow) as an

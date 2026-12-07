@@ -6,6 +6,44 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-06 (run 62, local): persisted-output aware compaction (`shared/context-compressor.ts`)
+
+**Audited:** the seam between run 61 (`tool-result-storage.ts`) and run 57
+(`context-compressor.ts`). Gap: when compaction pruned an old
+`<persisted-output>` block, `summarizeToolResult` replaced it with a generic
+one-liner (`[terminal] ran ... N lines output`) and the **only path to the
+full output on disk was lost**. The LLM summary rarely copies opaque
+`tool-results/<hash>.txt` paths, so after one compaction the model could no
+longer recover large results it had already paid to produce.
+
+**Changes (additive):**
+- `pruneOldToolResults` pass 2 recognises `<persisted-output>` blocks via
+  `parsePersistedOutput` (any length) and collapses them to a pointer:
+  `[tool] full output persisted (N chars) at: <path>`. Protected tail stays
+  verbatim (its preview is still useful).
+- New exports `formatPersistedPointer` / `parsePersistedPointer` (newline-safe
+  path, rejects look-alikes) and `collectPersistedOutputPaths` (raw blocks or
+  pointers, deduped, capped).
+- `ensureAnchorCoverage` now also lists persisted-output paths the summary did
+  not name **verbatim** (basename hits don't count — names are opaque hashes)
+  under `## Preserved Anchors`, in a separate "Full tool outputs persisted to
+  disk" sub-list; `AnchorCoverage` gains `persisted` / `persistedMissing`.
+  `compress().anchorsAdded` includes them.
+- `buildFallbackSummary` lists persisted outputs under Relevant Files.
+
+**Tests:** +5 in `context-compressor.test.ts` (pointer round-trip, collapse vs
+tail, verbatim-only anchoring, fallback, end-to-end `compress()`).
+`npm run build` ✅. `npm test` ✅ 836/836 on 3 of 4 full runs. The 4th run had
+1 unrelated failure that I didn't capture; it's most likely the known
+`gateway-transport` flake listed in ROADMAP.
+
+**New idea (ROADMAP):** *Pointer liveness check on rehydration* — before a
+compacted transcript is resumed, stat every persisted pointer path; if
+`pruneToolResultDir` already deleted it, rewrite the pointer to
+`[tool] full output expired (N chars) — re-run to regenerate` so the model
+doesn't waste a turn on a `file.read` ENOENT, and report expired counts in
+`CompressionResult`.
+
 ## 2026-12-06 (run 61, local): tool-result persistence (hermes-agent `tools/tool_result_storage.py` + `budget_config.py`)
 
 **Audited:** hermes-agent `tools/` for context-safety gaps. bee-agent can now

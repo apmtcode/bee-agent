@@ -44,6 +44,7 @@
 
 import { classifyApiError } from "./error-classifier.js";
 import { redactSecrets } from "./redact.js";
+import { parsePersistedOutput } from "./tool-result-storage.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -414,6 +415,44 @@ function stripImageParts(parts: unknown[], placeholder: string): unknown[] | nul
 }
 
 // ---------------------------------------------------------------------------
+// Persisted-output pointers (bee-agent extension)
+// ---------------------------------------------------------------------------
+
+const PERSISTED_POINTER_RE = /^\[([^\]\n]*)\] full output persisted \(([\d,]+) chars\) at: (.+)$/;
+
+export type PersistedPointer = { tool: string; path: string; originalChars: number };
+
+/**
+ * One-line replacement for a `<persisted-output>` block: keeps the tool name,
+ * original size and — crucially — the path to the full output on disk.
+ */
+export function formatPersistedPointer(toolName: string, filePath: string, originalChars: number): string {
+  const safePath = filePath.replace(/[\r\n]+/g, " ");
+  return `[${toolName.replace(/[\]\n]/g, "")}] full output persisted (${fmt(originalChars)} chars) at: ${safePath}`;
+}
+
+/** Recognise a pointer produced by {@link formatPersistedPointer}. */
+export function parsePersistedPointer(content: string): PersistedPointer | null {
+  const m = PERSISTED_POINTER_RE.exec(content.trim());
+  if (!m) return null;
+  return { tool: m[1]!, path: m[3]!.trim(), originalChars: Number(m[2]!.replace(/,/g, "")) };
+}
+
+/**
+ * Paths of full tool outputs persisted to disk, found in either raw
+ * `<persisted-output>` blocks or collapsed pointers (deduped, capped).
+ */
+export function collectPersistedOutputPaths(turns: readonly CompressorMessage[], limit = 24): string[] {
+  const paths: string[] = [];
+  for (const msg of turns) {
+    if (msg.role !== "tool" || typeof msg.content !== "string") continue;
+    const ref = parsePersistedOutput(msg.content) ?? parsePersistedPointer(msg.content);
+    if (ref) dedupeAppend(paths, ref.path, limit);
+  }
+  return paths;
+}
+
+// ---------------------------------------------------------------------------
 // Phase 1: prune old tool results
 // ---------------------------------------------------------------------------
 
@@ -489,7 +528,17 @@ export function pruneOldToolResults(messages: readonly CompressorMessage[], opti
       }
       continue;
     }
-    if (typeof content !== "string" || content.length <= PRUNE_MIN_CHARS) continue;
+    if (typeof content !== "string") continue;
+    const persisted = parsePersistedOutput(content);
+    if (persisted) {
+      // Keep the pointer to the full output: a generic one-liner would drop
+      // the only path the model can read to recover the exact result.
+      const [name] = callIndex.get(String(msg.tool_call_id ?? "")) ?? ["unknown", ""];
+      result[i] = { ...msg, content: formatPersistedPointer(name, persisted.path, persisted.originalChars) };
+      pruned++;
+      continue;
+    }
+    if (content.length <= PRUNE_MIN_CHARS) continue;
     if (content.startsWith("[Duplicate tool output")) continue;
     const [name, args] = callIndex.get(String(msg.tool_call_id ?? "")) ?? ["unknown", ""];
     result[i] = { ...msg, content: summarizeToolResult(name, args, content) };
@@ -762,11 +811,21 @@ export function collectToolPathAnchors(turns: readonly CompressorMessage[], limi
   return paths;
 }
 
-export type AnchorCoverage = { anchors: string[]; missing: string[]; summary: string };
+export type AnchorCoverage = {
+  anchors: string[];
+  missing: string[];
+  /** Paths of full tool outputs persisted to disk in the compacted turns. */
+  persisted: string[];
+  /** Persisted-output paths the summary did not name verbatim (auto-added). */
+  persistedMissing: string[];
+  summary: string;
+};
 
 /**
  * Append an `## Preserved Anchors` section listing tool-touched paths the
- * summary failed to mention (by full path or basename).
+ * summary failed to mention (by full path or basename) and persisted
+ * tool-output files it failed to name verbatim (their names are opaque, so a
+ * basename mention doesn't count).
  */
 export function ensureAnchorCoverage(summary: string, turns: readonly CompressorMessage[]): AnchorCoverage {
   const anchors = collectToolPathAnchors(turns);
@@ -775,12 +834,23 @@ export function ensureAnchorCoverage(summary: string, turns: readonly Compressor
     const base = p.split(/[\\/]/).filter(Boolean).pop();
     return !(base && base.length >= 3 && summary.includes(base));
   });
-  if (missing.length === 0) return { anchors, missing, summary };
-  const section =
-    `${PRESERVED_ANCHORS_HEADING}\n` +
-    "Files touched by tools in the compacted turns but not named above (auto-added):\n" +
-    missing.map((p) => `- ${p}`).join("\n");
-  return { anchors, missing, summary: `${summary.trimEnd()}\n\n${section}` };
+  const persisted = collectPersistedOutputPaths(turns);
+  const persistedMissing = persisted.filter((p) => !summary.includes(p) && !missing.includes(p));
+  if (missing.length === 0 && persistedMissing.length === 0) return { anchors, missing, persisted, persistedMissing, summary };
+  const parts: string[] = [PRESERVED_ANCHORS_HEADING];
+  if (missing.length) {
+    parts.push(
+      "Files touched by tools in the compacted turns but not named above (auto-added):\n" +
+        missing.map((p) => `- ${p}`).join("\n"),
+    );
+  }
+  if (persistedMissing.length) {
+    parts.push(
+      "Full tool outputs persisted to disk during the compacted turns (read the file to recover exact content):\n" +
+        persistedMissing.map((p) => `- ${p}`).join("\n"),
+    );
+  }
+  return { anchors, missing, persisted, persistedMissing, summary: `${summary.trimEnd()}\n\n${parts.join("\n")}` };
 }
 
 // ---------------------------------------------------------------------------
@@ -815,6 +885,7 @@ export function buildFallbackSummary(
     }
   }
   for (const p of collectToolPathAnchors(turns, 12)) dedupeAppend(files, p, 12);
+  const persistedOutputs = collectPersistedOutputPaths(turns, 8);
 
   for (const msg of turns) {
     const role = msg.role ?? "unknown";
@@ -882,7 +953,11 @@ ${HISTORICAL_PENDING_ASKS_HEADING}
 None recoverable from deterministic fallback.
 
 ## Relevant Files
-${bullets(files, 12)}
+${bullets(files, 12)}${
+    persistedOutputs.length
+      ? `\n\nFull tool outputs persisted to disk (read to recover exact content):\n${bullets(persistedOutputs, 8)}`
+      : ""
+  }
 
 ${HISTORICAL_REMAINING_WORK_HEADING}
 Continue from the most recent unfulfilled user ask and protected tail messages. Verify state with tools before making claims.
@@ -1273,7 +1348,7 @@ export class ContextCompressor {
       if (this.anchorCoverage) {
         const coverage = ensureAnchorCoverage(summary, turns);
         summary = coverage.summary;
-        anchorsAdded = coverage.missing;
+        anchorsAdded = [...coverage.missing, ...coverage.persistedMissing];
       }
       this.previousSummary = summary;
       summary = withSummaryPrefix(summary);
