@@ -1147,6 +1147,23 @@ export {
   type TurnToolResult,
 } from "./shared/tool-result-storage.js";
 export {
+  classifySchemaRejection,
+  detectToolFormat,
+  recoverToolSchemas,
+  sanitizeParameterSchema,
+  sanitizeToolSchemas,
+  stripPatternAndFormat,
+  stripSlashEnums,
+  type SanitizeOptions,
+  type SanitizeResult as SchemaSanitizeResult,
+  type SchemaFix,
+  type SchemaFixKind,
+  type SchemaRecovery,
+  type SchemaRecoveryResult,
+  type ToolFormat,
+  type JsonValue as SchemaJsonValue,
+} from "./shared/schema-sanitizer.js";
+export {
   DRY_RUN_ACTUATOR,
   MOVEMENT_CONTROL_METHODS,
   MovementControlError,

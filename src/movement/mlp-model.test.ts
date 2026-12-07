@@ -139,7 +139,7 @@ describe("MlpMovementModel", () => {
     );
     expect(cv.scores[0]!.name).toBe("mlp");
     expect(cv.scores[0]!.kind).toBe("mlp");
-  });
+  }, 30_000); // CV over several candidates: ~1.4 s alone, >5 s under full-suite load
 });
 
 function drags(count: number): RawInputEvent[] {

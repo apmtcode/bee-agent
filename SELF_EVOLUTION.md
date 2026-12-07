@@ -6,6 +6,55 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-07 (run 64, local): tool-schema sanitizer (`shared/schema-sanitizer.ts`)
+
+**Audited:** `hermes-agent/tools/schema_sanitizer.py` (483 lines). bee-agent
+had no tool-schema handling, so a tool list from MCP or a plugin would go to
+every backend as-is. llama.cpp, the Codex endpoint, Fireworks and xAI each
+reject shapes that OpenAI/Anthropic accept, and they fail the whole request.
+
+**Changes (additive):**
+- `sanitizeParameterSchema` / `sanitizeToolSchemas`: proactive pass.
+  Bare-string schemas become `{type}`; `properties: {}` is injected into
+  objects that lack it; `type: [X, "null"]` becomes `X` with a `nullable`
+  hint; `required` names that aren't properties are pruned; nullable
+  `anyOf`/`oneOf` unions collapse to the non-null branch, keeping
+  title/description/default/examples (no `default` next to `$ref`);
+  `default` next to `$ref` is dropped; top-level combinators are stripped
+  (Codex rule); the top level is always `{type:"object", properties}`.
+- Reactive passes: `stripPatternAndFormat` (llama.cpp regex subset) and
+  `stripSlashEnums` (xAI grammar compiler).
+- `classifySchemaRejection(errorText)` maps a provider 400 to the recovery
+  that fixes it. `recoverToolSchemas` applies the recovery and returns null
+  when it would change nothing, so a caller never retries an identical
+  request. If the structural pass finds nothing on a llama.cpp
+  "schema conversion failed" error, it falls back to pattern/format.
+- Handles OpenAI chat (`function.parameters`), Responses (`parameters`) and
+  Anthropic (`input_schema`) tools. Every pass is non-mutating and returns
+  typed `SchemaFix { tool, path, kind, detail }`.
+- **Hermes bugs fixed by a schema-aware walker.** The walker only descends
+  through subschema keywords. It also covers `not`, `if`/`then`/`else`,
+  `prefixItems`, tuple `items` and `patternProperties`, which hermes skipped.
+  Hermes recursed into every dict or list, so `default: ["object","x"]` was
+  rewritten into object schemas. Its `$ref`-sibling strip could also delete
+  a property named `default` from a `properties` map that also held a
+  property named `$ref`. Both cases now have tests.
+- **Flake fix:** `mlp-model.test.ts` "competes in cross-validation" takes
+  ~1.4 s alone and went over vitest's 5 s default once under full-suite
+  load during this run. It now has an explicit 30 s timeout.
+
+**Tests:** +14 in `schema-sanitizer.test.ts`. `tsc -p tsconfig.src.json` ✅.
+`npm run build` ✅. `npm test` 859/859 on 4 of 5 full runs. The one failure
+was the MLP timeout fixed above; the file passed 3/3 in isolation.
+
+**New idea (ROADMAP):** *Schema capability probes.* On first use of a new
+(provider, model) endpoint, send a one-token request with a tiny canary tool
+that uses each risky construct (nullable union, `$ref`+`default`, `pattern`,
+slash enum, top-level `allOf`). Record which constructs that endpoint
+rejects in a per-endpoint profile, and sanitize only those constructs from
+then on. Cloud providers keep their full schemas and local backends never
+fail on the first real request.
+
 ## 2026-12-06 (run 63, local): learning-curve extrapolation (`movement/learning-curve.ts`)
 
 **Audited:** the demonstration planner (`plan.ts`, run 51) against the

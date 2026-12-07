@@ -88,7 +88,7 @@ unchecked items are queued. Keep this richer than you found it each run.
       `manual_compression_feedback.py`. Run 47 ported `tools/fuzzy_match.py`;
       further `tools/` candidates: `patch_parser.py` (V4A patches, DONE run 52),
       `url_safety.py` (SSRF guard, DONE run 50), `ansi_strip.py`,
-      `tool_result_storage.py` (DONE run 61), `schema_sanitizer.py`.
+      `tool_result_storage.py` (DONE run 61), `schema_sanitizer.py` (DONE run 64).
 - [x] **Context compaction** (`shared/context-compressor.ts`) — run 57.
       Port of hermes `context_compressor.py`: tool-output pruning pre-pass
       (dedupe, one-liners, JSON-safe arg shrinking, screenshot strip),
@@ -109,6 +109,22 @@ unchecked items are queued. Keep this richer than you found it each run.
       window)`, `enforceTurnBudget` after each assistant turn's tool results,
       `pruneToolResultDir` on session close / daily cron; let `file.read`
       read the sink dir even when it sits outside the workspace root.
+- [x] **Tool-schema sanitizer** (`shared/schema-sanitizer.ts`) — run 64.
+      Port of hermes `schema_sanitizer.py` with a schema-aware walker (no
+      more mangled `default`/`const` literals), OpenAI/Responses/Anthropic
+      formats, typed `SchemaFix` reports, and `classifySchemaRejection` +
+      `recoverToolSchemas` for one-shot reactive retries.
+- [ ] Wire `sanitizeToolSchemas` into every outbound tool list (MCP
+      ingestion, plugin tools, the Anthropic proxy) and `recoverToolSchemas`
+      into the provider retry path: on a 400 classified as a schema
+      rejection, retry once with the recovered tools, never twice.
+- [ ] **Schema capability probes**: on first contact with a
+      (provider, model) endpoint, send a 1-token canary request whose tool
+      uses each risky construct (nullable union, `$ref`+`default`,
+      `pattern`, slash enum, top-level `allOf`). Store the rejected
+      constructs in a per-endpoint profile and sanitize only those, so
+      cloud models keep rich schemas and local backends never fail the
+      first real request.
 - [x] **Persisted-output aware compaction** — run 62. Pre-pass collapses
       `<persisted-output>` blocks to `[tool] full output persisted (N chars)
       at: <path>`; unnamed paths go to `## Preserved Anchors` (verbatim-only)
