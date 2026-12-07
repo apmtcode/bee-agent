@@ -33,6 +33,24 @@ function dragEvents(count: number, seedBase = 1, startT = 100): RawInputEvent[] 
   return events;
 }
 
+/** The same drags performed ~3× faster: a different movement, not glitches. */
+function fastDragEvents(count: number): RawInputEvent[] {
+  const events: RawInputEvent[] = [];
+  for (let i = 0; i < count; i += 1) {
+    events.push(
+      ...synthesizeDrag({
+        from: { x: 100 + (i % 3) * 30, y: 100 + i * 25 },
+        to: { x: 600 - (i % 4) * 40, y: 300 + i * 15 },
+        seed: 70 + i,
+        startT: 100 + i * 1500,
+        durationMs: 110 + (i % 3) * 5,
+        steps: 8,
+      }),
+    );
+  }
+  return events;
+}
+
 /** An accidental flick: constant velocity, sampled far too fast. */
 function flickEvents(startT: number): RawInputEvent[] {
   const events: RawInputEvent[] = [{ type: "pointer.down", t: startT, x: 200, y: 300, button: "left" }];
@@ -121,6 +139,7 @@ describe("movement.record.stop hygiene", () => {
         clean: () => new SimulatedInputEventSource(dragEvents(8)),
         mixed: () => new SimulatedInputEventSource([...dragEvents(4, 50), ...flickEvents(100 + 4 * 1500)]),
         flicky: () => new SimulatedInputEventSource(flicks(4)),
+        fast: () => new SimulatedInputEventSource(fastDragEvents(6)),
       },
     });
     server = new OperatorControlPlaneServer({ runtime, movement });
@@ -202,6 +221,23 @@ describe("movement.record.stop hygiene", () => {
     expect(dataset!.skipped).toMatch(/^4\/4 new demonstration\(s\) flagged exceeds maxQuarantineFraction 0.3/);
     expect(stopped.hygiene!.message).toContain("quarantine skipped");
     expect(await store.readQuarantined("desk/drag")).toEqual([]);
+  });
+
+  it("diagnoses a consistently shifted session as drift and suggests a label instead of quarantining", async () => {
+    await record("clean", {});
+    const stopped = await record("fast", { hygiene: "quarantine" });
+    const [dataset] = stopped.hygiene!.datasets;
+    expect(dataset).toMatchObject({ assessed: 6, outliers: 6, quarantined: [] });
+    expect(dataset!.drift).toMatchObject({ verdict: "drift", label: "desk/drag", suggestedLabel: "desk/drag-fast", vetoed: 0 });
+    expect(dataset!.skipped).toContain('consider recording it as "desk/drag-fast"');
+    expect(stopped.hygiene!.message).toContain('drift → record as "desk/drag-fast"');
+    expect(await store.readQuarantined("desk/drag")).toEqual([]);
+  });
+
+  it("omits the drift diagnosis when the session mostly passes", async () => {
+    await record("clean", {});
+    const stopped = await record("mixed", { hygiene: "report" });
+    expect(stopped.hygiene!.datasets[0]!.drift).toBeUndefined();
   });
 
   it("reports nothing to assess when the session appended nothing", async () => {

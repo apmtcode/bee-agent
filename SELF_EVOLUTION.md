@@ -6,6 +6,52 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-07 (run 65, local): session drift alarm (`movement/drift.ts`)
+
+**Audited:** the movement hygiene path (`compare.ts` `assessNewDemonstrations`
+and the `movement.record.stop` hygiene in `control.ts`). When most of a
+session was flagged, the quarantine cap skipped it with a generic "may be a
+different movement" note and the operator got no diagnosis.
+
+**Changes (additive):**
+- `detectSessionDrift(baseline, candidates, options)` runs per label. For
+  each plausibility feature it computes a signed shift of the new
+  demonstrations' median (in baseline robust spreads), an *agreement* score
+  (the share on the same side of the baseline median) and a *cohesion*
+  score (the new spread divided by the gap). A feature is consistent when
+  |shift| ≥ maxScore, agreement ≥ 0.8 and cohesion ≤ 0.5. Verdicts:
+  `drift` (most flagged, at least one consistent feature, ≤ 20% kinematic
+  vetoes), `glitches`, `stable`, `insufficient` (no baseline profile or
+  fewer than 4 new demos).
+- `suggestedLabel` takes the label plus a direction suffix for the dominant
+  consistent feature (`-fast/-slow`, `-curved/-straight`,
+  `-early-peak/-late-peak`, `-jerky/-steady`). The probe surfaced an issue:
+  with a fixed event count, `sampleRateHz` co-moves with speed and had the
+  largest shift, so it named the label `-hi-rate`. Sample rate belongs to
+  the capture device, not the movement, so it now names a label only when
+  no kinematic feature drifted.
+- `movement.record.stop { hygiene }` attaches `drift` to a dataset entry
+  when the verdict is drift or glitches. It reuses the hygiene report, so
+  nothing is scored twice. The quarantine-skip reason and the hygiene
+  message name the suggested label. Exported from `src/index.ts`.
+
+**Tests:** `drift.test.ts` (7 tests) covers a faster session (drift →
+`desk/drag-fast`), a more curved session (consistent `pathEfficiency` drop),
+a scattered session of flicks, teleports and slow drags (glitches), a
+matching session (stable), insufficient data, per-label independence and
+suffix naming. `record-hygiene.test.ts` gains 2 RPC tests: drift is
+diagnosed and nothing is quarantined, and no drift field appears when the
+session mostly passes. `typecheck:src` ✅, build ✅, full suite ✅
+**868/868** (95 files).
+
+**New idea (logged to ROADMAP):** device-normalized features. Resample every
+episode to a fixed rate before computing plausibility features, so a new
+mouse or polling rate does not show up as drift or outliers, and report raw
+`sampleRateHz` separately as a device fingerprint. Also logged: one-step
+`movement.relabel` to accept a drift suggestion without re-recording.
+
+---
+
 ## 2026-12-07 (run 64, local): tool-schema sanitizer (`shared/schema-sanitizer.ts`)
 
 **Audited:** `hermes-agent/tools/schema_sanitizer.py` (483 lines). bee-agent

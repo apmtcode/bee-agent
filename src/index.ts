@@ -1174,6 +1174,8 @@ export {
   isMovementControlMethod,
 } from "./movement/control.js";
 export { assessNewDemonstrations, compareDemonstrations, describeComparison, dtwDistance } from "./movement/compare.js";
+export { detectSessionDrift, suggestDriftLabel } from "./movement/drift.js";
+export type { DetectSessionDriftOptions, DriftFeature, DriftVerdict, SessionDriftAssessment } from "./movement/drift.js";
 export {
   PLAN_SEGMENT_KINDS,
   describePlan,

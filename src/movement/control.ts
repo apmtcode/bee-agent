@@ -32,6 +32,7 @@ import {
   type DemonstrationComparison,
   type DemonstrationComparisonReport,
 } from "./compare.js";
+import { detectSessionDrift, type SessionDriftAssessment } from "./drift.js";
 import type { SafeActuatorReleaseReport } from "./safe-actuator.js";
 import type { MovementGenerateRequest, MovementModel } from "./model.js";
 import {
@@ -311,6 +312,11 @@ export type MovementRecordingHygieneDataset = {
   quarantined?: string[];
   /** Mode "quarantine": why flagged demonstrations were left in place. */
   skipped?: string;
+  /**
+   * Present when most new demonstrations were flagged: "drift" (consistent
+   * group shift — a different movement, with `suggestedLabel`) or "glitches".
+   */
+  drift?: SessionDriftAssessment;
 };
 
 export type MovementRecordingHygiene = {
@@ -641,6 +647,8 @@ export class MovementControlService {
         outliers: report.outliers,
         flagged,
       };
+      const [drift] = detectSessionDrift(baseline, fresh, { maxScore, report });
+      if (drift && (drift.verdict === "drift" || drift.verdict === "glitches")) entry.drift = drift;
       if (mode === "quarantine") {
         const limit = Math.max(1, Math.floor(fresh.length * maxFraction));
         if (flagged.length === 0) {
@@ -649,7 +657,9 @@ export class MovementControlService {
           entry.quarantined = [];
           entry.skipped =
             `${flagged.length}/${fresh.length} new demonstration(s) flagged exceeds maxQuarantineFraction ${maxFraction} ` +
-            "(session may be a different movement; inspect before quarantining)";
+            (entry.drift?.suggestedLabel
+              ? `(session looks like a different movement; consider recording it as "${entry.drift.suggestedLabel}")`
+              : "(session may be a different movement; inspect before quarantining)");
         } else {
           const result = await this.store.quarantine(
             dataset,
@@ -1258,7 +1268,13 @@ export function describeRecordingHygiene(mode: MovementHygieneMode, datasets: Mo
           ? "; quarantine skipped (too many flagged)"
           : `; quarantined ${d.quarantined?.length ?? 0}`;
     const gate = d.profiled < d.assessed ? `, ${d.assessed - d.profiled} unprofiled` : "";
-    return `${d.dataset}: ${d.outliers}/${d.assessed} new flagged vs ${d.baseline} prior${gate}${why}${action}`;
+    const drift =
+      d.drift?.verdict === "drift"
+        ? `; drift → record as "${d.drift.suggestedLabel}"`
+        : d.drift?.verdict === "glitches"
+          ? "; scattered glitches"
+          : "";
+    return `${d.dataset}: ${d.outliers}/${d.assessed} new flagged vs ${d.baseline} prior${gate}${why}${action}${drift}`;
   });
   return `Hygiene: ${parts.join("; ")}.`;
 }
