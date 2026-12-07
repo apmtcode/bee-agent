@@ -89,7 +89,27 @@ export type MovementUncertainty = {
   extrapolation: number;
   /** Feature that extrapolates most (when `extrapolation` > 0). */
   feature?: string;
+  /**
+   * Coverage novelty: distance in raw input-feature space (ln distance +
+   * direction harmonics, so it is isotropic and unit-meaningful: ln 2 ≈ one
+   * doubling) from the request to its nearest
+   * demonstration ÷ the demonstrations' own leave-one-out nearest-neighbour
+   * spacing (p95, floored). Unlike the per-feature box behind
+   * `extrapolation`, it catches "corner" gaps such as long + upward when only
+   * long-rightward and short-upward drags were recorded. Absent on artifacts
+   * trained before coverage was stored.
+   */
+  novelty?: number;
+  /** Raw feature-space distance to the nearest demonstration (with `novelty`). */
+  nearestDistance?: number;
   calibration?: MlpSpreadCalibration;
+};
+
+export type MlpCoverage = {
+  points: number[][];
+  /** p95 / max of each point's distance to its nearest other point. */
+  nnP95: number;
+  nnMax: number;
 };
 
 export type MlpNet = {
@@ -114,6 +134,8 @@ export type MlpNet = {
   /** Per-feature range of the standardised training inputs. */
   zMin?: number[];
   zMax?: number[];
+  /** Raw demonstration input features (capped, rounded) + their leave-one-out nearest-neighbour spacing. */
+  coverage?: MlpCoverage;
   /** In-sample member disagreement (only with members). */
   spreadCalibration?: MlpSpreadCalibration;
   /** Training RMSE over all outputs before (ridge only) and after the residual net. */
@@ -208,6 +230,51 @@ function quantile(sorted: number[], q: number): number {
   const i = Math.floor(x);
   const j = Math.min(sorted.length - 1, i + 1);
   return sorted[i]! + (sorted[j]! - sorted[i]!) * (x - i);
+}
+
+/** Most demonstration points an artifact keeps per label for the coverage check. */
+export const MAX_COVERAGE_POINTS = 400;
+/**
+ * Smallest nearest-neighbour spacing novelty is taken against (feature units:
+ * 0.1 ≈ a 10% distance change or ~5° of direction), so dense or duplicated
+ * demonstrations don't explode it.
+ */
+export const MIN_COVERAGE_SPACING = 0.1;
+
+function euclid(a: number[], b: number[]): number {
+  let s = 0;
+  for (let i = 0; i < a.length; i += 1) s += (a[i]! - b[i]!) ** 2;
+  return Math.sqrt(s);
+}
+
+function nearestDistance(points: number[][], z: number[], skip = -1): number {
+  let best = Infinity;
+  points.forEach((p, i) => {
+    if (i !== skip) best = Math.min(best, euclid(p, z));
+  });
+  return best;
+}
+
+/**
+ * Coverage summary of demonstration input features: an evenly strided
+ * subset (≤ `MAX_COVERAGE_POINTS`, rounded to 1e-4) and the p95/max of each
+ * kept point's leave-one-out nearest-neighbour distance. Undefined below 3 points.
+ */
+export function fitCoverage(zs: number[][]): MlpCoverage | undefined {
+  if (zs.length < 3) return undefined;
+  const stride = Math.max(1, zs.length / MAX_COVERAGE_POINTS);
+  const points: number[][] = [];
+  for (let k = 0; Math.floor(k * stride) < zs.length && points.length < MAX_COVERAGE_POINTS; k += 1) {
+    points.push(zs[Math.floor(k * stride)]!.map((v) => Math.round(v * 1e4) / 1e4));
+  }
+  const nn = points.map((p, i) => nearestDistance(points, p, i)).sort((a, b) => a - b);
+  return { points, nnP95: quantile(nn, 0.95), nnMax: nn[nn.length - 1]! };
+}
+
+/** Distance from `z` to the nearest covered point, and that distance ÷ the floored LOO spacing. */
+export function coverageNovelty(coverage: MlpCoverage, z: number[]): { nearestDistance: number; novelty: number } {
+  const d = nearestDistance(coverage.points, z);
+  return { nearestDistance: d, novelty: d / Math.max(coverage.nnP95, MIN_COVERAGE_SPACING) };
 }
 
 /** Smallest spread the ratio is taken against (chord fractions) so near-identical members don't explode it. */
@@ -393,6 +460,13 @@ export class MlpMovementModel implements MovementModel {
         ...(fits.length > 1 ? { members: fits.slice(1) } : {}),
         zMin: Array.from({ length: width2 }, (_, i) => Math.min(...zs.map((z) => z[i]!))),
         zMax: Array.from({ length: width2 }, (_, i) => Math.max(...zs.map((z) => z[i]!))),
+        ...(() => {
+          // Raw features, not z-scores: standardising would blow up
+          // low-variance features (e.g. a second direction harmonic when
+          // all demos sit near two angles) and flag plain interpolation.
+          const coverage = fitCoverage(inputs);
+          return coverage ? { coverage } : {};
+        })(),
         baselineRmse,
         trainingRmse: 0,
       };
@@ -468,6 +542,7 @@ export class MlpMovementModel implements MovementModel {
         }
       });
     }
+    const novelty = net.coverage ? coverageNovelty(net.coverage, phi.slice(1)) : undefined;
     return {
       label,
       source: outs.length > 1 ? "ensemble" : "single-net",
@@ -480,6 +555,7 @@ export class MlpMovementModel implements MovementModel {
         : {}),
       extrapolation,
       ...(feature ? { feature } : {}),
+      ...(novelty ? { novelty: novelty.novelty, nearestDistance: novelty.nearestDistance } : {}),
     };
   }
 
@@ -525,7 +601,15 @@ export class MlpMovementModel implements MovementModel {
             m.b2.length === outputs &&
             m.w2.every((row) => row.length === hidden && row.every(Number.isFinite)),
         ) &&
-        [net.zMin, net.zMax].every((r) => r === undefined || (r.length === inputs && r.every(Number.isFinite)));
+        [net.zMin, net.zMax].every((r) => r === undefined || (r.length === inputs && r.every(Number.isFinite))) &&
+        (net.coverage === undefined ||
+          (Array.isArray(net.coverage.points) &&
+            net.coverage.points.length > 0 &&
+            net.coverage.points.length <= MAX_COVERAGE_POINTS &&
+            net.coverage.points.every((p) => Array.isArray(p) && p.length === inputs && p.every(Number.isFinite)) &&
+            Number.isFinite(net.coverage.nnP95) &&
+            net.coverage.nnP95 >= 0 &&
+            Number.isFinite(net.coverage.nnMax)));
       if (!ok) throw new Error(`corrupt mlp head: ${net.label}`);
       model.nets.set(net.label, net);
     }

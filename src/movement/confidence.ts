@@ -12,7 +12,10 @@ import type { MovementUncertainty } from "./mlp-model.js";
  * - `spreadRatio` — an ensemble's members disagree far more than they did on
  *   any demonstration (calibrated in-sample p95), and
  * - `extrapolation` — the requested distance lies outside the demonstrated
- *   range by more than `maxExtrapolation` training standard deviations.
+ *   range by more than `maxExtrapolation` training standard deviations, and
+ * - `novelty` — the request is more than `maxNovelty` × the demonstrations'
+ *   own nearest-neighbour spacing away from every demonstration (catches
+ *   corner gaps the per-feature range box misses).
  *
  * Models without an uncertainty estimate are reported `supported: false` and
  * pass: the gate only ever *adds* refusals where it has evidence.
@@ -22,6 +25,8 @@ export type MovementConfidenceOptions = {
   maxSpreadRatio?: number;
   /** Refuse when inputs lie this many training std-devs outside the demonstrated range. Default 1. */
   maxExtrapolation?: number;
+  /** Refuse when the nearest demonstration is this many LOO nearest-neighbour spacings away. Default 3. */
+  maxNovelty?: number;
 };
 
 export type MovementConfidence = {
@@ -31,11 +36,12 @@ export type MovementConfidence = {
   /** Human-readable reasons for `confident: false`. */
   reasons: string[];
   uncertainty?: MovementUncertainty;
-  thresholds: { maxSpreadRatio: number; maxExtrapolation: number };
+  thresholds: { maxSpreadRatio: number; maxExtrapolation: number; maxNovelty: number };
 };
 
 export const DEFAULT_MAX_SPREAD_RATIO = 1.25;
 export const DEFAULT_MAX_EXTRAPOLATION = 1;
+export const DEFAULT_MAX_NOVELTY = 3;
 
 type UncertaintyCapable = { uncertainty(request: MovementGenerateRequest): MovementUncertainty };
 type Routed = { modelFor(label: string): MovementModel | undefined };
@@ -67,6 +73,7 @@ export function assessMovementConfidence(
   const thresholds = {
     maxSpreadRatio: threshold(options.maxSpreadRatio, DEFAULT_MAX_SPREAD_RATIO),
     maxExtrapolation: threshold(options.maxExtrapolation, DEFAULT_MAX_EXTRAPOLATION),
+    maxNovelty: threshold(options.maxNovelty, DEFAULT_MAX_NOVELTY),
   };
   const uncertainty = movementUncertainty(model, request);
   if (!uncertainty) return { confident: true, supported: false, reasons: [], thresholds };
@@ -81,6 +88,12 @@ export function assessMovementConfidence(
     reasons.push(
       `request ${uncertainty.extrapolation.toFixed(2)}σ outside the demonstrated ${uncertainty.feature ?? "input"} range ` +
         `(max ${thresholds.maxExtrapolation}σ)`,
+    );
+  }
+  if (uncertainty.novelty !== undefined && uncertainty.novelty > thresholds.maxNovelty) {
+    reasons.push(
+      `request ${uncertainty.novelty.toFixed(1)}× the demonstrations' nearest-neighbour spacing from any demonstration ` +
+        `(uncovered combination of inputs; max ${thresholds.maxNovelty}×)`,
     );
   }
   return { confident: reasons.length === 0, supported: true, reasons, uncertainty, thresholds };

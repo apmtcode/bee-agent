@@ -753,6 +753,7 @@ export class MovementControlService {
   ): Promise<{ name: string; model: MovementModel; episode: MovementEpisode; confidence: MovementConfidence }> {
     const maxSpreadRatio = optionalPositive(params, "maxSpreadRatio");
     const maxExtrapolation = optionalPositive(params, "maxExtrapolation");
+    const maxNovelty = optionalPositive(params, "maxNovelty");
     const name = validModelName(this.store, requiredString(params, "model"));
     const label = requiredString(params, "label");
     const model: MovementModel | undefined = await this.store.loadAnyModel(name);
@@ -772,6 +773,7 @@ export class MovementControlService {
     const confidence = assessMovementConfidence(model, request, {
       ...(maxSpreadRatio !== undefined ? { maxSpreadRatio } : {}),
       ...(maxExtrapolation !== undefined ? { maxExtrapolation } : {}),
+      ...(maxNovelty !== undefined ? { maxNovelty } : {}),
     });
     return { name, model, episode, confidence };
   }
@@ -1169,7 +1171,7 @@ export class MovementControlService {
         ...(confidence.supported ? { confidence } : {}),
       };
     }
-    for (const key of ["allowUncertain", "maxSpreadRatio", "maxExtrapolation"] as const) {
+    for (const key of ["allowUncertain", "maxSpreadRatio", "maxExtrapolation", "maxNovelty"] as const) {
       if (params?.[key] !== undefined) {
         throw new MovementControlError("INVALID_REQUEST", `${key} only applies to model replay (model + label)`);
       }

@@ -665,10 +665,22 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       demonstration's out-of-bag members only (or on CV folds) instead of
       in-sample, so the threshold reflects true held-out disagreement; then
       tune `DEFAULT_MAX_SPREAD_RATIO` (1.25 today) from a refusal-rate target.
-- [ ] **Convex-hull extrapolation**: replace the per-feature box
-      (`zMin`/`zMax`) with distance to the demonstrations' convex hull (or
-      k-NN distance) in z-space. The box misses "corner" gaps such as
-      long + upward when only long-rightward and short-upward were recorded.
+- [x] **Coverage novelty (k-NN corner-gap check)** — run 67. Each residual
+      head stores its demonstrations' raw input features (≤400, strided,
+      rounded) plus leave-one-out nearest-neighbour spacing (p95). The
+      uncertainty report adds `novelty` = distance to nearest demo ÷ spacing,
+      and the gate refuses above `maxNovelty` (default 3; per-call on
+      `movement.replay`/`generate`). Catches long + downward when only
+      long-rightward and short-downward drags were recorded (the box saw 0σ).
+      Raw features, not z-scores: z-space flagged a 5° in-between request at 4×.
+- [ ] **Novelty-weighted feature metric**: learn per-feature weights for the
+      coverage distance from CV error (features whose gaps hurt held-out error
+      count more), so novelty tracks *error risk*, not just geometric distance.
+      Fit by regressing LOO error on per-feature LOO gaps.
+- [ ] **Coverage map RPC**: `movement.coverage { model, label }` renders a
+      polar (direction × log-distance) grid of novelty values so the operator
+      sees which drag directions/lengths are safe before asking for them, and
+      feeds the grid's worst cells to `planDemonstrations` as targeted quotas.
 - [ ] **Uncertainty-driven demonstration requests**: log every confidence
       refusal (label, direction bin, distance bin) and have
       `planDemonstrations` emit targeted quotas ("3 drags toward ~240°,

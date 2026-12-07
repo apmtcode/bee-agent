@@ -97,15 +97,16 @@ describe("MlpMovementModel ensemble uncertainty", () => {
     expect(outside.feature).toBe("sin");
 
     // Disagreement alone is enough to refuse (range check disabled).
-    expect(assessMovementConfidence(ensemble, toward(240, 300), { maxExtrapolation: 100 })).toMatchObject({
+    expect(assessMovementConfidence(ensemble, toward(240, 300), { maxExtrapolation: 100, maxNovelty: 100 })).toMatchObject({
       confident: false,
       supported: true,
       reasons: [expect.stringContaining("ensemble disagreement")],
     });
     const verdict = assessMovementConfidence(ensemble, toward(240, 300));
     expect(verdict.confident).toBe(false);
-    expect(verdict.reasons).toHaveLength(2);
+    expect(verdict.reasons).toHaveLength(3);
     expect(verdict.reasons[1]).toMatch(/outside the demonstrated sin range/);
+    expect(verdict.reasons[2]).toMatch(/nearest-neighbour spacing.*uncovered combination/);
     expect(assessMovementConfidence(ensemble, toward(60, 300))).toMatchObject({ confident: true, reasons: [] });
   });
 
@@ -158,9 +159,11 @@ describe("MlpMovementModel ensemble uncertainty", () => {
       delete net.zMin;
       delete net.zMax;
       delete net.spreadCalibration;
+      delete net.coverage;
     }
     const old = MlpMovementModel.fromJSON(legacy);
     expect(old.uncertainty(toward(240, 300))).toMatchObject({ source: "single-net", extrapolation: 0, spread: 0 });
+    expect(old.uncertainty(toward(240, 300)).novelty).toBeUndefined();
     expect(old.generate(toward(60, 300)).events).toEqual(ensemble.generate(toward(60, 300)).events);
 
     const corrupt = structuredClone(json);
@@ -169,6 +172,12 @@ describe("MlpMovementModel ensemble uncertainty", () => {
     const badRange = structuredClone(json);
     badRange.nets[0]!.zMax = [1];
     expect(() => MlpMovementModel.fromJSON(badRange)).toThrow(/corrupt mlp head: drag/);
+    const badCoverage = structuredClone(json);
+    badCoverage.nets[0]!.coverage!.points[0] = [Number.NaN, 0, 0, 0, 0];
+    expect(() => MlpMovementModel.fromJSON(badCoverage)).toThrow(/corrupt mlp head: drag/);
+    const shortCoverage = structuredClone(json);
+    shortCoverage.nets[0]!.coverage!.points[1]!.pop();
+    expect(() => MlpMovementModel.fromJSON(shortCoverage)).toThrow(/corrupt mlp head: drag/);
   });
 });
 

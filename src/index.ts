@@ -622,6 +622,7 @@ export { MixtureMovementModel } from "./movement/mixture-model.js";
 export { MlpMovementModel, fitResidualNet as fitMovementResidualNet } from "./movement/mlp-model.js";
 export type {
   MlpMovementModelOptions,
+  MlpCoverage,
   MlpNet,
   MlpSpreadCalibration,
   MlpTrainingReport,
@@ -631,10 +632,17 @@ export type {
 } from "./movement/mlp-model.js";
 export { MLP_INPUT_FEATURES, MIN_CALIBRATED_SPREAD } from "./movement/mlp-model.js";
 export {
+  MAX_COVERAGE_POINTS,
+  MIN_COVERAGE_SPACING,
+  fitCoverage as fitMovementCoverage,
+  coverageNovelty as movementCoverageNovelty,
+} from "./movement/mlp-model.js";
+export {
   assessMovementConfidence,
   movementUncertainty,
   DEFAULT_MAX_SPREAD_RATIO,
   DEFAULT_MAX_EXTRAPOLATION,
+  DEFAULT_MAX_NOVELTY,
 } from "./movement/confidence.js";
 export type { MovementConfidence, MovementConfidenceOptions } from "./movement/confidence.js";
 export type { MixtureCandidateFactory, MixtureRoute, MixtureSubModel, SerializedMixtureModel } from "./movement/mixture-model.js";

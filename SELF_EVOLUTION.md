@@ -6,6 +6,56 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-07 (run 67, local): coverage novelty — k-NN corner-gap check (`movement/mlp-model.ts`, `movement/confidence.ts`)
+
+**Audited:** the run-60 confidence gate. Its `extrapolation` signal is a
+per-feature box (`zMin`/`zMax`): a request is "inside" as long as each
+input feature is inside its own range. That misses corner gaps. If only
+long rightward drags and short downward drags were recorded, a long
+downward drag sits inside every range (box: 0σ) but nothing like it was
+ever demonstrated. Ensemble spread may or may not flag it, depending on
+how the bagged members happen to disagree. Tests isolate the new check
+with `maxSpreadRatio: 1e6`.
+
+**Changes (additive, backward compatible):**
+- `fitCoverage(features)` keeps an evenly strided subset of up to 400
+  demonstration feature vectors per residual head (rounded to 1e-4) and
+  stores the p95/max of each point's leave-one-out nearest-neighbour
+  distance. `coverageNovelty` returns the distance to the nearest point
+  divided by that spacing, floored at `MIN_COVERAGE_SPACING = 0.1`.
+- `MlpNet.coverage` is serialized and validated in `fromJSON` (finite
+  values, correct width, cap). Older artifacts without it report no
+  `novelty`, so the gate skips the check (it only adds refusals where it
+  has evidence).
+- `MovementUncertainty` gains `novelty` and `nearestDistance`.
+  `assessMovementConfidence` refuses when `novelty > maxNovelty` (default
+  `DEFAULT_MAX_NOVELTY = 3`), with an "uncovered combination of inputs"
+  reason. `movement.replay` and `movement.generate` accept a per-call
+  `maxNovelty`. Dataset replay rejects it, like the other confidence options.
+- Design finding: measuring novelty in the net's standardized z-space was
+  wrong. A low-variance feature (the second direction harmonic, when demos
+  cluster near two angles) inflated a plain 5° in-between request to 4×.
+  The raw feature space (ln distance plus unit direction harmonics) is
+  isotropic and has physical units (ln 2 ≈ one doubling), so novelty is
+  computed there.
+
+**Tests:** new `coverage-novelty.test.ts` (9 tests): LOO spacing math,
+three-point minimum, duplicate floor, 400-point strided cap, rounding,
+quiet on and between demos, corner gap refused while the box reports
+≤ 0.25σ, operator override, artifact round-trip, and RPC refusal plus
+per-call `maxNovelty` (rejected on dataset replay). `mlp-confidence.test.ts`
+was updated: uncovered directions now give three reasons, and coverage
+covers the legacy-artifact and corrupt-coverage cases. Build ✅,
+`typecheck:src` ✅, full suite ✅ **896/896** (97 files).
+
+**New idea (logged to ROADMAP):** a `movement.coverage` map RPC, a polar
+direction × log-distance grid of novelty values, so the operator can see
+which drags are safe to request. The worst cells would feed
+`planDemonstrations` as targeted recording quotas. Also logged:
+novelty-weighted feature metric learned from CV error.
+
+---
+
 ## 2026-12-07 (run 66, local): token usage + cost accounting (`shared/usage-tracker.ts`)
 
 **Audited:** `claw-code/rust/crates/runtime/src/` for capabilities bee-agent
