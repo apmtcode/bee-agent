@@ -137,6 +137,19 @@ unchecked items are queued. Keep this richer than you found it each run.
       anthropic client (`runWithCredential` around each request, pool seeded
       from `ANTHROPIC_API_KEY[_N]`), plus `credentials.list/add/remove/reset`
       RPCs that return `describe()` only.
+- [x] **Recovery recipes** (`shared/recovery-recipes.ts`) — run 70. Port
+      of claw-code `recovery_recipes.rs`: per-scenario recipes, bounded
+      attempts then escalation, ledger + events, injected executors,
+      decaying budget, concurrent-attempt coalescing, classifier bridge.
+- [ ] Wire `RecoveryEngine.attemptForError` into the provider retry path
+      (executors: `rotate_credential` → `CredentialPool`, `compress_context`
+      → `ContextCompressor`, `sanitize_tool_schemas` → `recoverToolSchemas`,
+      `retry_after` → pacing sleep) and expose `recovery.status` RPC
+      returning `ledgerEntries()`; publish `escalated` events on the session
+      stream.
+- [ ] **Recovery effectiveness scoring**: persist ledger outcomes per
+      (scenario, step, provider/model), keep a rolling success rate per step,
+      auto-demote steps below a floor and alert "recipe no longer works".
 - [ ] **Recovery-aware scheduling**: on `CredentialPoolExhaustedError`, park
       cron/orchestrator jobs until `retryAt` + jitter and announce it on the
       session stream, rather than failing them. Feed `RateLimitTracker`

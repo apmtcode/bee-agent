@@ -6,6 +6,55 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-07 (run 70, local): recovery recipes — bounded automatic recovery with a ledger (`shared/recovery-recipes.ts`)
+
+**Audited:** claw-code `runtime/src/recovery_recipes.rs` (941 lines). bee-agent
+can classify a failure (`classifyApiError`), rotate keys (`CredentialPool`),
+compress context and sanitize schemas, but nothing tied these together. No
+one decided which fix to try for which failure, capped how often it is
+tried, or recorded what happened. Each caller would have to reinvent retry
+policy, and nothing stops infinite self-healing loops.
+
+**Changes (additive, new module + index exports):**
+- `RecoveryEngine` keeps claw's semantics: a per-scenario recipe (steps,
+  `maxAttempts`, escalation policy `alert_human | log_and_continue | abort`);
+  a bounded attempt budget, then `escalation_required`;
+  `recovered | partial_recovery | escalation_required` results; a ledger per
+  scenario (state queued/running/succeeded/failed/exhausted, command results
+  with durations, failure summary, escalation reason); `statusReport` with
+  `attempted: false` for untouched scenarios; and structured events.
+- Adapted for bee-agent: 11 scenarios of its own (provider_failure,
+  rate_limited, context_overflow, credential_rejected, schema_rejection,
+  mcp_handshake_failure, partial_plugin_startup, stale_branch, compile_red,
+  stale_read, tool_timeout). Steps run through **injected async executors**,
+  which replace claw's `fail_at_step` simulation. A missing executor fails
+  with `no executor for <kind>`, so the engine never claims a recovery it
+  didn't perform, and a thrown executor error becomes a step failure.
+- New compared with claw: `attemptWindowMs` decays the attempt budget after a
+  quiet period. **Concurrent attempts for the same scenario are coalesced**,
+  so a burst of identical 429s spends one attempt, not N. Recipe overrides
+  are validated. The event log is capped. Listener errors are swallowed.
+  Ledger snapshots are returned as copies.
+- `scenarioFromClassifiedError` bridges `classifyApiError` to a scenario
+  and passes the server `retryAfterMs` into `retry_after` (clamped to
+  120 s). Format errors count as `schema_rejection` only when the message
+  mentions schemas. Policy blocks, aborts, and `auth_permanent` are left
+  untouched. Schema rejection gets exactly one attempt, matching the
+  "retry once, never twice" ROADMAP rule. `attemptForError` combines the
+  mapping and the attempt in one call.
+
+**Test results:** 21 new tests (`recovery-recipes.test.ts`). `npm run build`
+✅. `npm test` ✅ **953/953** across 100 files. No typecheck errors in the
+new files.
+
+**New idea (ROADMAP):** *Recovery effectiveness scoring.* Persist the
+ledger's outcomes per (scenario, recipe step, provider/model) and compute a
+rolling success rate for each step. When a step's success rate falls below
+a floor (e.g. `rotate_credential` succeeds but the retried request still
+fails 90% of the time), reorder or drop it from the recipe automatically,
+and surface "this recipe no longer works" as an operator alert. Retry
+policy then learns from evidence instead of being hard-coded.
+
 ## 2026-12-07 (run 69, local): coverage map — sweep the confidence gate over a polar grid (`movement/coverage-map.ts`, `movement.coverage`)
 
 **Audited:** the run-60/67 confidence gate. It answers "is *this* request
