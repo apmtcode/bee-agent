@@ -55,6 +55,8 @@ fails 90% of the time), reorder or drop it from the recipe automatically,
 and surface "this recipe no longer works" as an operator alert. Retry
 policy then learns from evidence instead of being hard-coded.
 
+---
+
 ## 2026-12-07 (run 69, local): coverage map — sweep the confidence gate over a polar grid (`movement/coverage-map.ts`, `movement.coverage`)
 
 **Audited:** the run-60/67 confidence gate. It answers "is *this* request
