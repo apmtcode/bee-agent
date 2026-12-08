@@ -1,4 +1,5 @@
 import { assessMovementConfidence, type MovementConfidence } from "./confidence.js";
+import { mapMovementCoverage, type CoverageMapOptions, type MovementCoverageMap } from "./coverage-map.js";
 import {
   createActuationStack,
   guardedReplay,
@@ -265,6 +266,7 @@ export const MOVEMENT_CONTROL_METHODS = [
   "movement.compare",
   "movement.plan",
   "movement.learningCurve",
+  "movement.coverage",
   "movement.quarantine.list",
   "movement.quarantine.restore",
   "movement.audit.verify",
@@ -340,6 +342,8 @@ export type MovementQuarantineListResult = {
   }>;
   total: number;
 };
+
+export type MovementCoverageSummary = MovementCoverageMap & { model: string; kind: string };
 
 export type MovementQuarantineRestoreSummary = RestoreQuarantineResult & { message: string };
 
@@ -424,6 +428,8 @@ export class MovementControlService {
         return await this.buildPlan(params);
       case "movement.learningCurve":
         return await this.learningCurves(params);
+      case "movement.coverage":
+        return await this.coverage(params);
       case "movement.audit.verify":
         return await this.verifyAudit();
       case "movement.audit.tail":
@@ -741,6 +747,39 @@ export class MovementControlService {
       ...(record.quarantined ? { quarantined: record.quarantined } : {}),
       message: describeTraining(record),
     };
+  }
+
+  /**
+   * Sweep the confidence gate over a polar direction × distance grid for one
+   * label of a saved model: which drags will be refused, grouped into ranked
+   * gaps with targeted demonstration requests. Read-only.
+   */
+  private async coverage(params: Params): Promise<MovementCoverageSummary> {
+    const name = validModelName(this.store, requiredString(params, "model"));
+    const label = requiredString(params, "label");
+    const model: MovementModel | undefined = await this.store.loadAnyModel(name);
+    if (!model) throw new MovementControlError("NOT_FOUND", `no movement model: ${name}`);
+    if (!model.labels().includes(label)) {
+      throw new MovementControlError(
+        "INVALID_REQUEST",
+        `model ${name} has no label "${label}" (known: ${model.labels().join(", ") || "none"})`,
+      );
+    }
+    const options: CoverageMapOptions = {};
+    for (const key of ["maxSpreadRatio", "maxExtrapolation", "maxNovelty", "minDistancePx", "maxDistancePx", "maxGapArcDeg"] as const) {
+      const value = optionalPositive(params, key);
+      if (value !== undefined) options[key] = value;
+    }
+    for (const key of ["directions", "distanceBins", "maxGaps", "demonstrationsPerGap"] as const) {
+      const value = optionalNumber(params, key);
+      if (value !== undefined) options[key] = value;
+    }
+    try {
+      return { model: name, kind: model.kind, ...mapMovementCoverage(model, label, options) };
+    } catch (error) {
+      if (error instanceof RangeError) throw new MovementControlError("INVALID_REQUEST", error.message);
+      throw error;
+    }
   }
 
   private async generate(params: Params): Promise<MovementGenerateSummary> {

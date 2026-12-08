@@ -691,10 +691,20 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       coverage distance from CV error (features whose gaps hurt held-out error
       count more), so novelty tracks *error risk*, not just geometric distance.
       Fit by regressing LOO error on per-feature LOO gaps.
-- [ ] **Coverage map RPC**: `movement.coverage { model, label }` renders a
-      polar (direction × log-distance) grid of novelty values so the operator
-      sees which drag directions/lengths are safe before asking for them, and
-      feeds the grid's worst cells to `planDemonstrations` as targeted quotas.
+- [x] **Coverage map RPC** (run 69, `movement/coverage-map.ts`):
+      `movement.coverage { model, label }` sweeps the confidence gate over a
+      polar direction × log-distance grid, groups refused cells into ranked
+      gaps split into ≤90° sectors, and turns each into a targeted request
+      ("9 drags toward ~210° (±45°), 18–2263 px") with an ASCII rendering.
+- [ ] **Coverage gaps → planner**: have `planDemonstrations` accept
+      `coverage: MovementCoverageMap[]` and emit the top gaps as
+      `PlannedRecordCall`s with reason `"coverage-gap"` and the gap's `vector`
+      as the prompt, so `movement.plan` closes refusal holes, not just count quotas.
+- [ ] **Coverage-delta promotion check**: diff a candidate's coverage map
+      against the incumbent's on `movement.train`; refuse (or require
+      `acceptCoverageLoss`) when > N% of previously covered cells become
+      uncovered — a regression CV error cannot see. Record per-sector deltas
+      in the promotion record.
 - [ ] **Uncertainty-driven demonstration requests**: log every confidence
       refusal (label, direction bin, distance bin) and have
       `planDemonstrations` emit targeted quotas ("3 drags toward ~240°,

@@ -30,6 +30,7 @@ import {
   type MovementAuditTailSummary,
   type MovementLearningCurveSummary,
   type MovementCompareSummary,
+  type MovementCoverageSummary,
   type MovementRecordingStopSummary,
   type MovementControlService,
   type MovementQuarantineListResult,
@@ -118,6 +119,7 @@ export interface ControlPlaneResultMap {
   "movement.compare": MovementCompareSummary;
   "movement.plan": DemonstrationPlan;
   "movement.learningCurve": MovementLearningCurveSummary;
+  "movement.coverage": MovementCoverageSummary;
   "movement.quarantine.list": MovementQuarantineListResult;
   "movement.quarantine.restore": MovementQuarantineRestoreSummary;
   "movement.audit.verify": AuditTrailVerification;

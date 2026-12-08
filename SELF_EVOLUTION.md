@@ -6,6 +6,59 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-07 (run 69, local): coverage map — sweep the confidence gate over a polar grid (`movement/coverage-map.ts`, `movement.coverage`)
+
+**Audited:** the run-60/67 confidence gate. It answers "is *this* request
+covered?" only after the operator has asked for it. Nothing showed, ahead of
+time, which drag directions or lengths a model will refuse. That made the
+gate a wall, not a map. Took the ROADMAP item "Coverage map RPC".
+
+**Changes (additive, read-only):**
+- `mapMovementCoverage(model, label, options)` sweeps `assessMovementConfidence`
+  over a polar grid. The defaults are 12 directions × 7 log-spaced distances
+  from 25 to 1600 px. Directions are in screen coordinates (90° = down). The
+  sweep uses a fixed virtual origin, which is valid because the features
+  depend only on the start→end vector. Each cell is `covered`, `uncovered`,
+  or `unknown`, with a `severity` (the worst signal ÷ its threshold) and the
+  raw novelty, extrapolation, and spreadRatio. `unknown` covers models
+  without uncertainty, baseline-only labels, and requests that threw. Those
+  cells never count as covered, so `coveredFraction` only counts cells with
+  evidence.
+- Uncovered cells are grouped into connected gaps (4-neighbour, wrapping
+  at 0°/360°). Wide components are split into direction sectors of at most
+  `maxGapArcDeg` (default 90°), so each request is a gesture someone can
+  record ("9 \"drag\" drags toward ~210° (±45°), 18–2263 px") and not
+  "in any direction". Each gap carries its directions, outer distance-bin
+  edges, `worstSeverity`, a capped demonstration count, and a
+  representative `vector {dx, dy}` for a recording prompt. Gaps are ranked
+  by size, then by severity.
+- `rendering`: an ASCII grid with one row per direction (`.` covered,
+  `#` uncovered, `?` unknown).
+- `movement.coverage { model, label, …thresholds, directions, distanceBins,
+  minDistancePx, maxDistancePx, maxGaps, demonstrationsPerGap,
+  maxGapArcDeg }` RPC. It returns the map plus `model`/`kind`. Option range
+  errors become INVALID_REQUEST. Mixture models are followed through their
+  routes, as the gate already does.
+
+**Test results:** 10 new tests (`coverage-map.test.ts`). They check that
+every cell matches the per-request gate exactly; that the corner fixture
+(long drags only rightward, short drags only downward) is covered only at
+0° ≥ 400 px and 90° 50–200 px; that the long-downward corner comes back as
+its own request; wrap-around grouping; that sectors cover every uncovered
+cell; that the ridge model reports all cells unknown; option validation; and
+RPC parity. `npm run build` ✅. `npm test` ✅ **932/932** across 99 files.
+No typecheck errors in touched files.
+
+**New idea (ROADMAP):** *Coverage-delta promotion check.* When
+`movement.train` promotes a new model, diff its coverage map against the
+incumbent's: cells that move from covered to uncovered are regressions that
+the CV error can't see, because CV only scores where the data already is.
+Refuse promotion (or require `acceptCoverageLoss`) when more than N% of
+previously covered cells are lost, and record the per-sector delta in the
+promotion record.
+
+---
+
 ## 2026-12-07 (run 68, local): credential pool — multi-key rotation with cooldowns (`shared/credential-pool.ts`)
 
 **Audited:** hermes-agent `agent/credential_pool.py` (2208 lines). bee-agent had

@@ -645,6 +645,23 @@ export {
   DEFAULT_MAX_NOVELTY,
 } from "./movement/confidence.js";
 export type { MovementConfidence, MovementConfidenceOptions } from "./movement/confidence.js";
+export {
+  mapMovementCoverage,
+  logDistanceBins,
+  renderCoverage,
+  DEFAULT_COVERAGE_DIRECTIONS,
+  DEFAULT_COVERAGE_MIN_PX,
+  DEFAULT_COVERAGE_MAX_PX,
+  DEFAULT_COVERAGE_DISTANCE_BINS,
+  DEFAULT_MAX_GAP_ARC_DEG,
+} from "./movement/coverage-map.js";
+export type {
+  CoverageCell,
+  CoverageGap,
+  CoverageMapOptions,
+  CoverageVerdict,
+  MovementCoverageMap,
+} from "./movement/coverage-map.js";
 export type { MixtureCandidateFactory, MixtureRoute, MixtureSubModel, SerializedMixtureModel } from "./movement/mixture-model.js";
 export type {
   CrossValidationOptions,
@@ -1287,6 +1304,7 @@ export type {
   MovementReplayAudit,
   MovementAuditTailSummary,
   MovementLearningCurveSummary,
+  MovementCoverageSummary,
   MovementTrainSummary,
 } from "./movement/control.js";
 export {
