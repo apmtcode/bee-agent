@@ -67,6 +67,20 @@ unchecked items are queued. Keep this richer than you found it each run.
 - [ ] Add a minimal CI workflow mirroring `verify` for human-opened PRs.
 
 ## Capability parity (audit reference agents → port gaps)
+- [x] **OSV package-malware pre-flight** (run 74) — `OsvMalwareChecker` +
+      `extractPackagesFromShell`.
+- [ ] **Wire the malware pre-flight into execution** (next): make
+      `runOperatorPreToolUseHooks` (async already) call
+      `OsvMalwareChecker.checkShell` for bash/background commands. A `blocked`
+      report becomes `deny` with the reference message. Share one checker per
+      operator runtime so its TTL cache spans sessions. Add a config flag
+      `security.osvCheck: off | fail-open | fail-closed`. Also run it on
+      MCP/plugin server launch specs once bee-agent spawns MCP servers.
+- [ ] **Lockfile-diff malware scan** (new idea, run 74): after a `npm i`/`pip
+      install` runs, diff `package-lock.json`/`uv.lock` before vs after and
+      OSV-check every *transitive* package that appeared (POST
+      `/v1/querybatch`, ≤1000 per call). The pre-flight only sees the packages
+      that were typed, and most malware arrives as a dependency.
 - [ ] Build a "capability inventory" generator: enumerate bee-agent's exported
       RPC/tool surface (`src/index.ts`) and diff it against `openclaw`,
       `hermes-agent`, `claw-code`, `claude-code` to make parity gaps explicit and
@@ -78,6 +92,9 @@ unchecked items are queued. Keep this richer than you found it each run.
       `hermes-agent/agent/`: `context_compressor.py`. Run 20 ported
       `tool_guardrails.py` + `iteration_budget.py`. Run 22 ported `file_safety.py`.
       Run 25 ported `rate_limit_tracker.py`. Run 28 ported `think_scrubber.py`. Run 29 ported `prompt_caching.py`.
+      Run 74 ported `tools/osv_check.py` → `src/shared/package-malware.ts`
+      (OSV `MAL-*` pre-flight for every npx/uvx/pip/npm-install launch in a
+      shell command).
       Run 32 ported `subdirectory_hints.py` + `tools/threat_patterns.py`.
       Run 34 ported `message_sanitization.py`. Run 40 ported `markdown_tables.py`.
       Run 43 ported `context_references.py`.

@@ -6,6 +6,51 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-08 (run 74, local): OSV package-malware pre-flight (`shared/package-malware.ts`)
+
+**Audited:** hermes-agent `tools/osv_check.py` (169 lines). Before an MCP
+server launches via `npx`/`uvx`, it asks api.osv.dev whether the package has a
+confirmed malware advisory (`MAL-*`). It ignores CVEs and fails open.
+bee-agent had no supply-chain check of any kind, and agents run `npx`/`pip
+install` all the time.
+
+**Changes (additive):**
+- `extractPackageRefs(command, args)` is the reference entry point, extended.
+  It covers npx/bunx, `npm exec|x`, `pnpm|yarn dlx`, uvx, `uv tool run`,
+  `pipx run`, and installs (`npm|pnpm|bun i/add`, `yarn add`, `pip install`,
+  `python -m pip install`, `uv pip install`, `uv add`, `pipx install`). Every
+  named package is returned: repeated `-p/--package`, `uvx --from/--with`, and
+  multi-package installs. Flags that take values are skipped.
+- `extractPackagesFromShell(cmdline)` reuses the bash-validation analyzer. It
+  finds launches after `&&`/`;`/`|`, inside `$(…)`, `bash -c`, eval and
+  xargs, and behind sudo/env. Each ref records its `context`.
+- `parseNpmSpec` / `parsePypiSpec` skip paths, URLs, git/github shorthands,
+  tarballs and wheels. They resolve `npm:` aliases, normalise PEP 503 names
+  and keep only exact pins (ranges and dist-tags query the whole package).
+- `selectMalwareAdvisories` also treats a GHSA aliased to a `MAL-*` id as
+  malware.
+- `OsvMalwareChecker`: injectable fetch, endpoint (`$OSV_ENDPOINT`), timeout
+  via AbortController, a TTL cache (successful lookups only), in-flight
+  dedupe, bounded concurrency and an optional `failClosed`. It returns a
+  `MalwareScanReport { blocked, verdicts, message }` whose message matches
+  the reference's `BLOCKED: …` text. Exported from `src/index.ts`.
+
+**Test results:** 17 new tests (`package-malware.test.ts`) cover spec parsing,
+launcher coverage, nested shell extraction, advisory filtering, block
+messages, fail-open/closed, HTTP errors, timeout, cache TTL and in-flight
+dedupe, retry-after-failure and the concurrency bound.
+`tsc -p tsconfig.src.json` clean. `npm run build` ✅. `npm test` ✅
+**1003/1003** across 104 files.
+
+**Not wired yet:** nothing calls the checker during execution. The next step
+(ROADMAP) is the pre-tool-use hook with a `security.osvCheck` config flag.
+
+**New idea (ROADMAP):** *Lockfile-diff malware scan.* After an install, diff
+the lockfile and batch-check every transitive package that appeared, since
+most malware arrives as a dependency rather than the package the agent typed.
+
+---
+
 ## 2026-12-08 (run 73, local): gap-closure verification (`movement/gap-closure.ts`, `movement.plan { previous }`)
 
 **Audited:** the run-71 coverage-gap planner. It turned refusal holes into

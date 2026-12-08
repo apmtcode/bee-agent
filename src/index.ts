@@ -859,6 +859,26 @@ export {
   type DestructiveFinding,
 } from "./shared/bash-validation.js";
 export {
+  DEFAULT_OSV_ENDPOINT,
+  extractPackageRefs,
+  extractPackagesFromShell,
+  formatMalwareBlock,
+  inferEcosystem as inferPackageEcosystem,
+  normalizePypiName,
+  OsvMalwareChecker,
+  parseNpmSpec,
+  parsePypiSpec,
+  selectMalwareAdvisories,
+  type MalwareScanReport,
+  type MalwareVerdict,
+  type OsvAdvisory,
+  type OsvFetch,
+  type OsvMalwareCheckerOptions,
+  type PackageEcosystem,
+  type PackageLaunchKind,
+  type PackageRef,
+} from "./shared/package-malware.js";
+export {
   firstThreatMessage,
   INVISIBLE_CHARS,
   scanContextContent,
