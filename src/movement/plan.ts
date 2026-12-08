@@ -1,4 +1,5 @@
 import type { CoverageGap, MovementCoverageMap } from "./coverage-map.js";
+import { gapRegionsOverlap, verifyGapClosure, type GapClosureReport, type PriorCoverageGap } from "./gap-closure.js";
 import type { GestureQuota } from "./gesture-counter.js";
 import type { LearningCurveAnalysis, LearningCurveVerdict } from "./learning-curve.js";
 import type { MovementCandidateScore, MovementPromotionRecord } from "./promotion.js";
@@ -71,6 +72,22 @@ export type DemonstrationPlanOptions = {
   coverage?: readonly MovementCoverageMap[];
   /** Gaps planned per label. Default 3. */
   maxCoverageGaps?: number;
+  /**
+   * The previous plan's labels (`plan.labels`). With `coverage`, each label's
+   * previously planned gaps are checked against the new map
+   * (`verifyGapClosure`); a gap still open after its demonstrations were
+   * recorded (`episodes` grew by ≥ its `demonstrations`) escalates the label
+   * to `advice: "try-another-kind"`, and overlapping gaps are not re-requested.
+   */
+  previous?: readonly PreviousLabelPlan[];
+};
+
+/** The parts of a previous label plan gap-closure verification needs. */
+export type PreviousLabelPlan = {
+  label: string;
+  /** Demonstrations stored when the previous plan was made. */
+  episodes?: number;
+  coverageGaps?: readonly PriorCoverageGap[];
 };
 
 export type DemonstrationPlanReason = "coverage" | "plausibility" | "uncertain-winner" | "untrained" | "learning-curve" | "coverage-gap";
@@ -84,6 +101,8 @@ export type PlannedCoverageGap = {
   vector: { dx: number; dy: number };
   demonstrations: number;
   worstSeverity: number;
+  /** Uncovered grid cells when planned (baseline for gap-closure verification). */
+  cells: number;
   /** Human prompt, e.g. `3 "drag" drags toward ~90° (±45°), 283–1131 px`. */
   prompt: string;
 };
@@ -125,6 +144,8 @@ export type LabelDemonstrationPlan = {
   coverageGaps?: PlannedCoverageGap[];
   /** Covered fraction of the label's coverage map, when supplied. */
   coveredFraction?: number;
+  /** Fate of the previous plan's gaps under the new coverage map (with `previous` + `coverage`). */
+  gapClosure?: GapClosureReport;
 };
 
 export type PlannedRecordCall = {
@@ -216,9 +237,21 @@ export function planDemonstrations(
     }
 
     const map = options.coverage?.find((m) => m.label === label);
+    const prev = options.previous?.find((p) => p.label === label);
+    let gapClosure: GapClosureReport | undefined;
+    if (map && prev?.coverageGaps && prev.coverageGaps.length > 0) {
+      const recorded = prev.episodes !== undefined ? episodes - prev.episodes : undefined;
+      gapClosure = verifyGapClosure(prev.coverageGaps, map, recorded !== undefined ? { recorded } : {});
+      if (gapClosure.escalate) advice = "try-another-kind";
+    }
     let coverageGaps: PlannedCoverageGap[] | undefined;
     if (map?.supported) {
-      coverageGaps = map.gaps.slice(0, maxCoverageGaps).map(toPlannedGap);
+      // Escalated regions resisted their demonstrations: asking for the same drags again would loop.
+      const stuck = gapClosure?.verdicts.filter((v) => v.escalate) ?? [];
+      coverageGaps = map.gaps
+        .filter((g) => !stuck.some((v) => gapRegionsOverlap(v, g)))
+        .slice(0, maxCoverageGaps)
+        .map(toPlannedGap);
       const gapDemos = coverageGaps.reduce((n, g) => n + g.demonstrations, 0);
       if (gapDemos > 0) {
         // Gap demonstrations are new data in specific regions: they add to what is stored,
@@ -264,6 +297,7 @@ export function planDemonstrations(
       ...(advice ? { advice } : {}),
       ...(coverageGaps ? { coverageGaps } : {}),
       ...(map?.supported ? { coveredFraction: map.coveredFraction } : {}),
+      ...(gapClosure ? { gapClosure } : {}),
     });
   }
 
@@ -310,13 +344,21 @@ export function describePlan(plan: DemonstrationPlan): string {
   const holes = gapCalls.length > 0 ? ` Coverage gaps: ${gapCalls.map((c) => c.prompt).join("; ")}.` : "";
   const stuck = plan.labels.filter((l) => l.advice === "try-another-kind").map((l) => l.label);
   const advice = stuck.length > 0 ? ` Plateaued — try another model kind (${stuck.join(", ")}).` : "";
+  const closure = plan.labels
+    .filter((l) => l.gapClosure && l.gapClosure.verdicts.length > 0)
+    .map((l) => {
+      const g = l.gapClosure!;
+      const esc = g.escalate ? `, ${g.verdicts.filter((v) => v.escalate).length} resisted their demonstrations` : "";
+      return `${l.label} ${g.closed} closed / ${g.shrunk} shrunk / ${g.open} open${esc}`;
+    });
+  const closed = closure.length > 0 ? ` Previous gaps: ${closure.join("; ")}.` : "";
   if (plan.ready) {
-    return `${head}all ${plan.labels.length} labels covered (${plan.folds}-fold CV, ≥${plan.minPerFold}/fold).${retrain}${advice}`;
+    return `${head}all ${plan.labels.length} labels covered (${plan.folds}-fold CV, ≥${plan.minPerFold}/fold).${closed}${retrain}${advice}`;
   }
   const parts = plan.labels
     .filter((l) => l.needed > 0)
     .map((l) => `${l.label} ${l.episodes}/${l.target} (+${l.needed}: ${l.reasons.join(", ")})`);
-  return `${head}${plan.totalNeeded} more demonstrations needed — ${parts.join("; ")}.${holes}${retrain}${advice}`;
+  return `${head}${plan.totalNeeded} more demonstrations needed — ${parts.join("; ")}.${holes}${closed}${retrain}${advice}`;
 }
 
 function summarizeCurve(curve: LearningCurveAnalysis): LabelLearningCurveSummary {
@@ -337,6 +379,7 @@ function toPlannedGap(gap: CoverageGap): PlannedCoverageGap {
     vector: { dx: gap.vector.dx, dy: gap.vector.dy },
     demonstrations: gap.demonstrations,
     worstSeverity: gap.worstSeverity,
+    cells: gap.cells,
     prompt: gap.description,
   };
 }

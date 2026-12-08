@@ -728,12 +728,20 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       labels → base + per-kind `until`). Count-quota calls get only the
       remainder, so calls sum to `totalNeeded`. RPC: `movement.plan { model,
       coverage: true, maxCoverageGaps?, maxSpreadRatio?… }`.
-- [ ] **Gap-closure verification**: after a retrain, re-map coverage and
-      mark each planned gap closed / shrunk / still open (match by direction
-      overlap + distance range). A gap that stays open after its
-      demonstrations were recorded means the model kind can't express that
-      region: escalate to `advice: "try-another-kind"` instead of asking for
-      more of the same drags forever.
+- [x] **Gap-closure verification** (run 73): `verifyGapClosure` re-reads the
+      new coverage map inside each previously planned gap's region and marks
+      it closed / shrunk / open / unknown; `movement.plan { coverage: true,
+      previous }` attaches `gapClosure` per label, escalates gaps still open
+      after their demonstrations were recorded to `advice:
+      "try-another-kind"`, and stops re-requesting overlapping drags.
+- [ ] **Persisted plan history**: save each `movement.plan { coverage: true }`
+      result per model (`<model>.plan.json`) and default `previous` to it, so
+      gap-closure verification needs no client bookkeeping. Keep the last N
+      plans to chart covered-fraction over retrains.
+- [ ] **Kind-aware escalation**: when a gap escalates, run
+      `mapMovementCoverage` for each other registered candidate kind trained
+      on the same data and name the kind (if any) that covers the stuck
+      region in the advice (`advice: "try-another-kind", suggestedKind`).
 - [ ] **Coverage-delta promotion check**: diff a candidate's coverage map
       against the incumbent's on `movement.train`; refuse (or require
       `acceptCoverageLoss`) when > N% of previously covered cells become

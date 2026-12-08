@@ -1284,7 +1284,16 @@ export type {
   LabelLearningCurveSummary,
   PlannedCoverageGap,
   PlannedRecordCall,
+  PreviousLabelPlan,
 } from "./movement/plan.js";
+export { gapRegionsOverlap, inGapRegion, parsePriorCoverageGap, verifyGapClosure } from "./movement/gap-closure.js";
+export type {
+  GapClosureOptions,
+  GapClosureReport,
+  GapClosureStatus,
+  GapClosureVerdict,
+  PriorCoverageGap,
+} from "./movement/gap-closure.js";
 export type {
   AssessNewDemonstrationsOptions,
   NewDemonstrationsReport,

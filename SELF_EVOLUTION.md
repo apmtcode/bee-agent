@@ -6,6 +6,55 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-08 (run 73, local): gap-closure verification (`movement/gap-closure.ts`, `movement.plan { previous }`)
+
+**Audited:** the run-71 coverage-gap planner. It turned refusal holes into
+targeted record calls but never checked whether those demonstrations worked.
+If the serving model kind can't express a region, the planner would ask for
+the same drags after every retrain, forever. Took the run-71 ROADMAP idea.
+
+**Changes (additive):**
+- New `verifyGapClosure(priorGaps, newMap, { recorded })` re-reads the new
+  coverage map inside each prior gap's region (circular direction arc ×
+  distance range; wraps at 0°; whole-circle gaps). It classifies each gap as
+  `closed | shrunk | open | unknown` with `before`/`after`/`regionCells`
+  counts. It escalates gaps that are still open after ≥ their planned
+  demonstrations were recorded. Shrinking counts as progress and never
+  escalates. Also `inGapRegion`, `gapRegionsOverlap` and
+  `parsePriorCoverageGap` (validates untrusted input).
+- `PlannedCoverageGap` now carries `cells`, the uncovered-cell baseline
+  (older plans without it fall back to the region's known cells).
+- `planDemonstrations({ previous })`: with a coverage map, each label gets
+  `gapClosure`. An escalation sets `advice: "try-another-kind"` and filters
+  out new gaps that overlap the stuck region, so the planner stops
+  re-requesting them. `describePlan` adds
+  `Previous gaps: drag 1 closed / 0 shrunk / 1 open, 1 resisted their demonstrations`.
+- RPC `movement.plan { coverage: true, previous }` accepts the previous plan
+  or its `labels`. Recorded demonstrations = current episodes minus the
+  previous `episodes`. Every field is validated (`INVALID_REQUEST` with the
+  path).
+- Exports: `verifyGapClosure`, `inGapRegion`, `gapRegionsOverlap`,
+  `parsePriorCoverageGap`, `PreviousLabelPlan`, `GapClosure*`,
+  `PriorCoverageGap`.
+
+**Test results:** 12 new tests (`gap-closure.test.ts`). Unit tests cover the
+classification, escalation rules, legacy baseline, wrap-around, overlap and
+parsing. Planner tests cover closure reporting and escalation plus gap
+filtering. Three RPC tests on a real MLP: (1) recording more demonstrations
+without a better model leaves every planned gap open, escalates them, and
+drops them from re-planning; (2) targeted drags along the first gap's vector
+plus a retrain mark that gap closed or shrunk; (3) param validation.
+`tsc -p tsconfig.src.json` clean. `npm run build` ✅. `npm test` ✅
+**986/986** across 103 files.
+
+**New idea (ROADMAP):** *Kind-aware escalation.* When a gap escalates, map
+coverage for every other registered candidate kind trained on the same data.
+Name the kind (if any) that covers the stuck region, so the advice becomes
+"try `mlp`" instead of a generic "try another kind". Also logged: *persisted
+plan history*, so `previous` defaults to the last saved plan.
+
+---
+
 ## 2026-12-08 (run 72, local): cross-session file state guard (`shared/file-state.ts`, `file.conflicts`)
 
 **Audited:** hermes-agent `tools/file_state.py` (332 lines) against bee-agent's

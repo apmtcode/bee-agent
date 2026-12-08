@@ -52,7 +52,8 @@ import {
 import type { InputEventSource } from "./source.js";
 import type { MovementSegmentKind } from "./segment.js";
 import type { GestureQuota } from "./gesture-counter.js";
-import { planDemonstrations, quotaForBaseLabel, type DemonstrationPlan } from "./plan.js";
+import { parsePriorCoverageGap, type PriorCoverageGap } from "./gap-closure.js";
+import { planDemonstrations, quotaForBaseLabel, type DemonstrationPlan, type PreviousLabelPlan } from "./plan.js";
 import { analyzeLearningCurve, type LearningCurveAnalysis, type LearningCurveOptions } from "./learning-curve.js";
 import {
   MovementConsentError,
@@ -529,6 +530,7 @@ export class MovementControlService {
     if (maxCoverageGaps !== undefined && !(Number.isInteger(maxCoverageGaps) && maxCoverageGaps >= 0)) {
       throw new MovementControlError("INVALID_REQUEST", "maxCoverageGaps must be a non-negative integer");
     }
+    const previous = parsePreviousPlan(params?.previous);
     const coverage = optionalBoolean(params, "coverage") === true ? await this.planCoverage(params, record, datasets) : undefined;
     return planDemonstrations(datasets, record, {
       folds,
@@ -538,6 +540,7 @@ export class MovementControlService {
       ...(curves ? { learningCurves: curves } : {}),
       ...(coverage ? { coverage } : {}),
       ...(maxCoverageGaps !== undefined ? { maxCoverageGaps } : {}),
+      ...(previous ? { previous } : {}),
     });
   }
 
@@ -1413,6 +1416,43 @@ function requiredString(params: Params, key: string): string {
     throw new MovementControlError("INVALID_REQUEST", `${key} must be a non-empty string`);
   }
   return value.trim();
+}
+
+/**
+ * `movement.plan { previous }`: the previous plan's `labels` (or a slimmed
+ * `{ label, episodes?, coverageGaps? }[]`) for gap-closure verification.
+ */
+function parsePreviousPlan(value: unknown): PreviousLabelPlan[] | undefined {
+  if (value === undefined) return undefined;
+  const list = Array.isArray(value) ? value : (value as { labels?: unknown } | null)?.labels;
+  if (!Array.isArray(list)) {
+    throw new MovementControlError("INVALID_REQUEST", "previous must be a plan, or its labels array");
+  }
+  return list.map((entry, i): PreviousLabelPlan => {
+    const e = entry as Record<string, unknown> | null;
+    if (!e || typeof e !== "object" || typeof e.label !== "string") {
+      throw new MovementControlError("INVALID_REQUEST", `previous[${i}].label must be a string`);
+    }
+    if (e.episodes !== undefined && !(typeof e.episodes === "number" && Number.isInteger(e.episodes) && e.episodes >= 0)) {
+      throw new MovementControlError("INVALID_REQUEST", `previous[${i}].episodes must be a non-negative integer`);
+    }
+    let coverageGaps: PriorCoverageGap[] | undefined;
+    if (e.coverageGaps !== undefined) {
+      if (!Array.isArray(e.coverageGaps)) {
+        throw new MovementControlError("INVALID_REQUEST", `previous[${i}].coverageGaps must be an array`);
+      }
+      coverageGaps = e.coverageGaps.map((g, j) => {
+        const parsed = parsePriorCoverageGap(g);
+        if (!parsed) throw new MovementControlError("INVALID_REQUEST", `previous[${i}].coverageGaps[${j}] is malformed`);
+        return parsed;
+      });
+    }
+    return {
+      label: e.label,
+      ...(typeof e.episodes === "number" ? { episodes: e.episodes } : {}),
+      ...(coverageGaps ? { coverageGaps } : {}),
+    };
+  });
 }
 
 function optionalString(params: Params, key: string): string | undefined {
