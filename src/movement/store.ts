@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isConsentGrantActive, type CaptureConsentGrant, type CapturePolicy, type CaptureTier } from "../capture/trajectory.js";
 import { readJsonFile, writeJsonAtomic } from "../shared/fs.js";
+import { parsePlanHistory, type PlanHistory } from "./plan-history.js";
 import {
   decodeMovementDataset,
   encodeMovementDataset,
@@ -404,6 +405,22 @@ export class FileMovementDatasetStore {
       throw new Error(`corrupt promotion record: ${name}`);
     }
     return data;
+  }
+
+  /** `<root>/models/<name>.plans.json`: demonstration-plan history (`plan-history.ts`). */
+  planHistoryPath(name: string): string {
+    return this.modelPath(name).replace(/\.json$/, ".plans.json");
+  }
+
+  /** Loads the plan history; malformed entries are dropped, a missing file is an empty history. */
+  async loadPlanHistory(name: string): Promise<PlanHistory> {
+    return parsePlanHistory(await readJsonFile<unknown>(this.planHistoryPath(name), undefined), name);
+  }
+
+  async savePlanHistory(name: string, history: PlanHistory): Promise<string> {
+    const file = this.planHistoryPath(name);
+    await writeJsonAtomic(file, history);
+    return file;
   }
 
   /** `<root>/models/<name>.plausibility.json`, stored beside the model artifact of the same name. */

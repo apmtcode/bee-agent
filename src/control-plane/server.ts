@@ -52,6 +52,7 @@ import {
 } from "./file-tools.js";
 import type { UndoResult } from "../shared/edit-journal.js";
 import type { DemonstrationPlan } from "../movement/plan.js";
+import type { PlanHistorySummary } from "../movement/plan-history.js";
 import type { AuditTrailVerification } from "../movement/audit-guard.js";
 import {
   buildWebhookChatRemoteId,
@@ -119,6 +120,7 @@ export interface ControlPlaneResultMap {
   "movement.generate": MovementGenerateSummary;
   "movement.compare": MovementCompareSummary;
   "movement.plan": DemonstrationPlan;
+  "movement.plan.history": PlanHistorySummary;
   "movement.learningCurve": MovementLearningCurveSummary;
   "movement.coverage": MovementCoverageSummary;
   "movement.quarantine.list": MovementQuarantineListResult;

@@ -6,6 +6,55 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-08 (run 75, local): persisted plan history (`movement/plan-history.ts`, `movement.plan.history`)
+
+**Audited:** the run-73 gap-closure flow. Verification needed the client to
+keep the previous plan and send it back as `previous`. No client did, so
+closure checks never actually ran in practice. Also found a trap in naive
+persistence. If "previous" were simply the last saved plan, then two
+`movement.plan` calls against the same model would compare the model with
+itself, and gaps would escalate only because nobody had retrained yet.
+Re-planning after recording would also reset the `episodes` baseline, so
+`recorded` would read 0 and real escalations would be missed.
+
+**Changes (additive):**
+- New pure module `plan-history.ts`. `toPlanHistoryEntry` slims a plan to
+  label/episodes/coveredFraction/gaps. `appendPlanHistory` keeps the **first**
+  plan per model version (promotion record `createdAt`, default keep 20).
+  `previousFromHistory` returns the newest entry from a *different* version.
+  `entryToPreviousPlan`, `parsePlanHistory` (defensive: wrong model or version
+  → empty, malformed entries dropped) and `summarizePlanHistory`
+  (per-label covered-fraction trend with an improving / regressing / flat
+  verdict).
+- Store: `planHistoryPath` (`<root>/models/<name>.plans.json`),
+  `loadPlanHistory`, `savePlanHistory` (atomic).
+- `movement.plan { model, coverage: true }` now loads the history, defaults
+  `previous` from it, appends, and returns `history { previousFrom:
+  params|history|none, previousModelCreatedAt?, saved, entries }`. An
+  explicit `previous` still wins. `history: false` opts out, and
+  `historyKeep` is validated. Count-only plans (and `until: "auto"`) are
+  untouched.
+- New RPC `movement.plan.history { model }` → `PlanHistorySummary`, typed in
+  `ControlPlaneResultMap`. Everything is exported from `src/index.ts`.
+
+**Test results:** 7 new tests (`plan-history.test.ts`). Pure tests cover
+first-per-version retention and trimming, the previous-version lookup, the
+slim + JSON round trip, defensive parsing and trend verdicts. Two RPC tests
+use a real MLP. The first: plan, record more, re-plan (baseline kept, no
+self-comparison), new promotion record → `previousFrom: "history"`,
+`recorded` counted from the first baseline, stuck gaps escalate, then
+`movement.plan.history` shows 2 points. The second covers explicit previous,
+`history: false`, count-only plans and param validation.
+`tsc -p tsconfig.src.json` clean. `npm run build` ✅. `npm test` ✅
+**1010/1010** across 105 files.
+
+**New idea (ROADMAP):** *Auto-plan after promotion.* `movement.train { plan:
+true }` would run the coverage plan right after promoting, so each retrain
+reports which gaps it closed and the trend never skips a version. A
+regressing coverage trend would become a promotion warning.
+
+---
+
 ## 2026-12-08 (run 74, local): OSV package-malware pre-flight (`shared/package-malware.ts`)
 
 **Audited:** hermes-agent `tools/osv_check.py` (169 lines). Before an MCP

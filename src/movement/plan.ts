@@ -175,6 +175,19 @@ export type DemonstrationPlan = {
   /** True when at least one label suggests a retrain. */
   retrainSuggested: boolean;
   message: string;
+  /** Plan-history bookkeeping (`movement.plan { model, coverage: true }` only). */
+  history?: DemonstrationPlanHistoryStatus;
+};
+
+export type DemonstrationPlanHistoryStatus = {
+  /** Where `previous` came from: the request, the stored history, or nowhere. */
+  previousFrom: "params" | "history" | "none";
+  /** Model version (`createdAt`) of the history entry used as `previous`. */
+  previousModelCreatedAt?: string;
+  /** True when this plan was appended (first plan against this model version). */
+  saved: boolean;
+  /** Entries stored after this call. */
+  entries: number;
 };
 
 export type DatasetCount = { label: string; episodes: number };

@@ -1298,6 +1298,7 @@ export {
 export type {
   DatasetCount,
   DemonstrationPlan,
+  DemonstrationPlanHistoryStatus,
   DemonstrationPlanOptions,
   DemonstrationPlanReason,
   LabelDemonstrationPlan,
@@ -1307,6 +1308,26 @@ export type {
   PreviousLabelPlan,
 } from "./movement/plan.js";
 export { gapRegionsOverlap, inGapRegion, parsePriorCoverageGap, verifyGapClosure } from "./movement/gap-closure.js";
+export {
+  appendPlanHistory,
+  DEFAULT_PLAN_HISTORY_KEEP,
+  emptyPlanHistory,
+  entryToPreviousPlan,
+  parsePlanHistory,
+  PLAN_HISTORY_VERSION,
+  previousFromHistory,
+  summarizePlanHistory,
+  toPlanHistoryEntry,
+} from "./movement/plan-history.js";
+export type {
+  PlanHistory,
+  PlanHistoryAppendResult,
+  PlanHistoryEntry,
+  PlanHistoryLabel,
+  PlanHistoryPoint,
+  PlanHistorySummary,
+  PlanHistoryTrend,
+} from "./movement/plan-history.js";
 export type {
   GapClosureOptions,
   GapClosureReport,

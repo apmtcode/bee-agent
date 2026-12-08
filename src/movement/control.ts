@@ -53,6 +53,17 @@ import type { InputEventSource } from "./source.js";
 import type { MovementSegmentKind } from "./segment.js";
 import type { GestureQuota } from "./gesture-counter.js";
 import { parsePriorCoverageGap, type PriorCoverageGap } from "./gap-closure.js";
+import {
+  appendPlanHistory,
+  DEFAULT_PLAN_HISTORY_KEEP,
+  entryToPreviousPlan,
+  previousFromHistory,
+  summarizePlanHistory,
+  toPlanHistoryEntry,
+  type PlanHistory,
+  type PlanHistoryEntry,
+  type PlanHistorySummary,
+} from "./plan-history.js";
 import { planDemonstrations, quotaForBaseLabel, type DemonstrationPlan, type PreviousLabelPlan } from "./plan.js";
 import { analyzeLearningCurve, type LearningCurveAnalysis, type LearningCurveOptions } from "./learning-curve.js";
 import {
@@ -266,6 +277,7 @@ export const MOVEMENT_CONTROL_METHODS = [
   "movement.replay",
   "movement.compare",
   "movement.plan",
+  "movement.plan.history",
   "movement.learningCurve",
   "movement.coverage",
   "movement.quarantine.list",
@@ -427,6 +439,8 @@ export class MovementControlService {
         return await this.restoreQuarantine(params);
       case "movement.plan":
         return await this.buildPlan(params);
+      case "movement.plan.history":
+        return await this.planHistory(params);
       case "movement.learningCurve":
         return await this.learningCurves(params);
       case "movement.coverage":
@@ -530,9 +544,25 @@ export class MovementControlService {
     if (maxCoverageGaps !== undefined && !(Number.isInteger(maxCoverageGaps) && maxCoverageGaps >= 0)) {
       throw new MovementControlError("INVALID_REQUEST", "maxCoverageGaps must be a non-negative integer");
     }
-    const previous = parsePreviousPlan(params?.previous);
+    let previous = parsePreviousPlan(params?.previous);
     const coverage = optionalBoolean(params, "coverage") === true ? await this.planCoverage(params, record, datasets) : undefined;
-    return planDemonstrations(datasets, record, {
+    // Plan history: coverage plans against a promoted model are persisted, and
+    // `previous` defaults to the newest plan from an earlier model version.
+    const useHistory = coverage !== undefined && record !== undefined && modelName !== undefined && optionalBoolean(params, "history") !== false;
+    const historyKeep = optionalPositive(params, "historyKeep");
+    if (historyKeep !== undefined && !Number.isInteger(historyKeep)) {
+      throw new MovementControlError("INVALID_REQUEST", "historyKeep must be a positive integer");
+    }
+    let history: PlanHistory | undefined;
+    let previousEntry: PlanHistoryEntry | undefined;
+    if (useHistory && record && modelName !== undefined) {
+      history = await this.store.loadPlanHistory(validModelName(this.store, modelName));
+      if (!previous) {
+        previousEntry = previousFromHistory(history, record.createdAt);
+        if (previousEntry) previous = entryToPreviousPlan(previousEntry);
+      }
+    }
+    const plan = planDemonstrations(datasets, record, {
       folds,
       minPerFold: optionalPositive(params, "minPerFold"),
       maxTarget: optionalPositive(params, "maxTarget"),
@@ -542,6 +572,26 @@ export class MovementControlService {
       ...(maxCoverageGaps !== undefined ? { maxCoverageGaps } : {}),
       ...(previous ? { previous } : {}),
     });
+    if (!useHistory || !history || !record || modelName === undefined) return plan;
+    const now = (this.options.now ?? (() => new Date()))();
+    const entry = toPlanHistoryEntry(plan, { createdAt: record.createdAt, winnerKind: record.winner.kind }, now.toISOString());
+    const appended = appendPlanHistory(history, entry, historyKeep ?? DEFAULT_PLAN_HISTORY_KEEP);
+    if (appended.saved) await this.store.savePlanHistory(validModelName(this.store, modelName), appended.history);
+    return {
+      ...plan,
+      history: {
+        previousFrom: params?.previous !== undefined ? "params" : previousEntry ? "history" : "none",
+        ...(previousEntry ? { previousModelCreatedAt: previousEntry.modelCreatedAt } : {}),
+        saved: appended.saved,
+        entries: appended.history.entries.length,
+      },
+    };
+  }
+
+  /** `movement.plan.history { model }`: covered-fraction trend per label across model versions. */
+  private async planHistory(params: Params): Promise<PlanHistorySummary> {
+    const name = validModelName(this.store, requiredString(params, "model"));
+    return summarizePlanHistory(await this.store.loadPlanHistory(name));
   }
 
   /**

@@ -751,10 +751,19 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       previous }` attaches `gapClosure` per label, escalates gaps still open
       after their demonstrations were recorded to `advice:
       "try-another-kind"`, and stops re-requesting overlapping drags.
-- [ ] **Persisted plan history**: save each `movement.plan { coverage: true }`
-      result per model (`<model>.plan.json`) and default `previous` to it, so
-      gap-closure verification needs no client bookkeeping. Keep the last N
-      plans to chart covered-fraction over retrains.
+- [x] **Persisted plan history** (run 75): `<model>.plans.json` keeps the
+      first coverage plan per model version (promotion `createdAt`, last 20);
+      `movement.plan { coverage: true }` defaults `previous` to the newest
+      entry from an *earlier* version (`history: false` opts out,
+      `historyKeep`), reports `history { previousFrom, saved, entries }`;
+      `movement.plan.history { model }` returns per-label covered-fraction
+      trends (improving / regressing / flat).
+- [ ] **Auto-plan after promotion** (new idea, run 75): have `movement.train`
+      run the coverage plan right after a promotion (opt-in `plan: true`) and
+      return its `gapClosure` + history trend in the train summary, so every
+      retrain immediately says which gaps it closed and the trend can never
+      skip a model version. A *regressing* trend should be a promotion
+      warning next to `regressed`.
 - [ ] **Kind-aware escalation**: when a gap escalates, run
       `mapMovementCoverage` for each other registered candidate kind trained
       on the same data and name the kind (if any) that covers the stuck
