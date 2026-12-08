@@ -709,10 +709,19 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       polar direction × log-distance grid, groups refused cells into ranked
       gaps split into ≤90° sectors, and turns each into a targeted request
       ("9 drags toward ~210° (±45°), 18–2263 px") with an ASCII rendering.
-- [ ] **Coverage gaps → planner**: have `planDemonstrations` accept
-      `coverage: MovementCoverageMap[]` and emit the top gaps as
-      `PlannedRecordCall`s with reason `"coverage-gap"` and the gap's `vector`
-      as the prompt, so `movement.plan` closes refusal holes, not just count quotas.
+- [x] **Coverage gaps → planner** (run 71): `planDemonstrations({ coverage,
+      maxCoverageGaps })` adds each label's top gaps on top of stored episodes
+      (reason `"coverage-gap"`, bypasses `maxTarget`), and emits one targeted
+      `PlannedRecordCall` per gap (`reason`, `prompt`, `vector`; segmented
+      labels → base + per-kind `until`). Count-quota calls get only the
+      remainder, so calls sum to `totalNeeded`. RPC: `movement.plan { model,
+      coverage: true, maxCoverageGaps?, maxSpreadRatio?… }`.
+- [ ] **Gap-closure verification**: after a retrain, re-map coverage and
+      mark each planned gap closed / shrunk / still open (match by direction
+      overlap + distance range). A gap that stays open after its
+      demonstrations were recorded means the model kind can't express that
+      region: escalate to `advice: "try-another-kind"` instead of asking for
+      more of the same drags forever.
 - [ ] **Coverage-delta promotion check**: diff a candidate's coverage map
       against the incumbent's on `movement.train`; refuse (or require
       `acceptCoverageLoss`) when > N% of previously covered cells become

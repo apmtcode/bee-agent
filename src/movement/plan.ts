@@ -1,3 +1,4 @@
+import type { CoverageGap, MovementCoverageMap } from "./coverage-map.js";
 import type { GestureQuota } from "./gesture-counter.js";
 import type { LearningCurveAnalysis, LearningCurveVerdict } from "./learning-curve.js";
 import type { MovementCandidateScore, MovementPromotionRecord } from "./promotion.js";
@@ -25,6 +26,13 @@ import type { MovementSegmentKind } from "./segment.js";
  * It also emits ready-to-send `movement.record.start` calls. Segmented
  * datasets (`<base>/<kind>`) are grouped by base label with an `until`
  * gesture quota, which pairs with the live gesture-count heartbeat.
+ *
+ * With `coverage` maps (`mapMovementCoverage`) the planner also closes
+ * **refusal holes**: the top gaps of each label's map become extra
+ * demonstrations (reason `"coverage-gap"`) and their own record calls, each
+ * carrying the gap's direction/distance prompt and a representative drag
+ * vector. A label can meet every count quota and still be refused for whole
+ * regions of the plane; these calls ask for exactly those drags.
  * Read-only and pure: it never touches episode contents.
  */
 
@@ -55,9 +63,30 @@ export type DemonstrationPlanOptions = {
    * (capped); a "plateau"/"unreachable" curve adds `advice: "try-another-kind"`.
    */
   learningCurves?: readonly LearningCurveAnalysis[];
+  /**
+   * Per-label coverage maps (`mapMovementCoverage`). The top `maxCoverageGaps`
+   * gaps of each supported map raise the label's target by their
+   * `demonstrations` (on top of what is stored) and get targeted record calls.
+   */
+  coverage?: readonly MovementCoverageMap[];
+  /** Gaps planned per label. Default 3. */
+  maxCoverageGaps?: number;
 };
 
-export type DemonstrationPlanReason = "coverage" | "plausibility" | "uncertain-winner" | "untrained" | "learning-curve";
+export type DemonstrationPlanReason = "coverage" | "plausibility" | "uncertain-winner" | "untrained" | "learning-curve" | "coverage-gap";
+
+/** A coverage gap the planner asks demonstrations for. */
+export type PlannedCoverageGap = {
+  centerDeg: number;
+  spreadDeg: number;
+  distanceRangePx: [number, number];
+  /** Representative drag (end − start, px) to show the operator. */
+  vector: { dx: number; dy: number };
+  demonstrations: number;
+  worstSeverity: number;
+  /** Human prompt, e.g. `3 "drag" drags toward ~90° (±45°), 283–1131 px`. */
+  prompt: string;
+};
 
 /** Compact learning-curve summary carried on a label plan. */
 export type LabelLearningCurveSummary = {
@@ -92,6 +121,10 @@ export type LabelDemonstrationPlan = {
   learningCurve?: LabelLearningCurveSummary;
   /** "try-another-kind" when the label's learning curve plateaued or cannot reach the target. */
   advice?: "try-another-kind";
+  /** Coverage gaps planned for this label (present when a supported coverage map was supplied). */
+  coverageGaps?: PlannedCoverageGap[];
+  /** Covered fraction of the label's coverage map, when supplied. */
+  coveredFraction?: number;
 };
 
 export type PlannedRecordCall = {
@@ -99,6 +132,12 @@ export type PlannedRecordCall = {
   params: { label: string; until?: GestureQuota; segment?: false };
   /** Demonstrations this call is meant to collect. */
   needed: number;
+  /** Set on calls that target one coverage gap (absent on count-quota calls). */
+  reason?: "coverage-gap";
+  /** What to demonstrate (gap calls only). */
+  prompt?: string;
+  /** Representative drag vector for the prompt (gap calls only). */
+  vector?: { dx: number; dy: number };
 };
 
 export type DemonstrationPlan = {
@@ -138,6 +177,7 @@ export function planDemonstrations(
   const minPlausibility = Math.max(1, Math.floor(options.minPlausibility ?? 3));
   const maxTarget = Math.max(1, Math.floor(options.maxTarget ?? 100));
   const retrainFraction = Math.max(0, options.retrainFraction ?? 0.2);
+  const maxCoverageGaps = Math.max(0, Math.floor(options.maxCoverageGaps ?? 3));
   const coverageTarget = Math.min(maxTarget, Math.max(folds * minPerFold, minPlausibility));
 
   const counts = new Map<string, number>();
@@ -175,6 +215,20 @@ export function planDemonstrations(
       }
     }
 
+    const map = options.coverage?.find((m) => m.label === label);
+    let coverageGaps: PlannedCoverageGap[] | undefined;
+    if (map?.supported) {
+      coverageGaps = map.gaps.slice(0, maxCoverageGaps).map(toPlannedGap);
+      const gapDemos = coverageGaps.reduce((n, g) => n + g.demonstrations, 0);
+      if (gapDemos > 0) {
+        // Gap demonstrations are new data in specific regions: they add to what is stored,
+        // whatever the count quota (or maxTarget) says. maxCoverageGaps bounds them instead.
+        const gapTarget = episodes + gapDemos;
+        if (gapTarget > target) target = gapTarget;
+        if (gapTarget > episodes) reasons.push("coverage-gap");
+      }
+    }
+
     const trained = record?.labels.includes(label) ?? false;
     let newSinceTraining: number | undefined;
     let retrainSuggested = false;
@@ -208,6 +262,8 @@ export function planDemonstrations(
       retrainSuggested,
       ...(curve ? { learningCurve: summarizeCurve(curve) } : {}),
       ...(advice ? { advice } : {}),
+      ...(coverageGaps ? { coverageGaps } : {}),
+      ...(map?.supported ? { coveredFraction: map.coveredFraction } : {}),
     });
   }
 
@@ -250,6 +306,8 @@ export function describePlan(plan: DemonstrationPlan): string {
         .map((l) => l.label)
         .join(", ")}).`
     : "";
+  const gapCalls = plan.recordCalls.filter((c) => c.reason === "coverage-gap");
+  const holes = gapCalls.length > 0 ? ` Coverage gaps: ${gapCalls.map((c) => c.prompt).join("; ")}.` : "";
   const stuck = plan.labels.filter((l) => l.advice === "try-another-kind").map((l) => l.label);
   const advice = stuck.length > 0 ? ` Plateaued — try another model kind (${stuck.join(", ")}).` : "";
   if (plan.ready) {
@@ -258,7 +316,7 @@ export function describePlan(plan: DemonstrationPlan): string {
   const parts = plan.labels
     .filter((l) => l.needed > 0)
     .map((l) => `${l.label} ${l.episodes}/${l.target} (+${l.needed}: ${l.reasons.join(", ")})`);
-  return `${head}${plan.totalNeeded} more demonstrations needed — ${parts.join("; ")}.${retrain}${advice}`;
+  return `${head}${plan.totalNeeded} more demonstrations needed — ${parts.join("; ")}.${holes}${retrain}${advice}`;
 }
 
 function summarizeCurve(curve: LearningCurveAnalysis): LabelLearningCurveSummary {
@@ -271,25 +329,51 @@ function summarizeCurve(curve: LearningCurveAnalysis): LabelLearningCurveSummary
   };
 }
 
+function toPlannedGap(gap: CoverageGap): PlannedCoverageGap {
+  return {
+    centerDeg: gap.centerDeg,
+    spreadDeg: gap.spreadDeg,
+    distanceRangePx: [gap.distanceRangePx[0], gap.distanceRangePx[1]],
+    vector: { dx: gap.vector.dx, dy: gap.vector.dy },
+    demonstrations: gap.demonstrations,
+    worstSeverity: gap.worstSeverity,
+    prompt: gap.description,
+  };
+}
+
 function buildRecordCalls(labels: LabelDemonstrationPlan[]): PlannedRecordCall[] {
   const byBase = new Map<string, { quota: GestureQuota; needed: number }>();
   const calls: PlannedRecordCall[] = [];
+  const gapCalls: PlannedRecordCall[] = [];
   for (const l of labels) {
     if (l.needed <= 0) continue;
+    // Gap calls take their demonstrations first (in rank order); the count-quota call gets the rest.
+    let remaining = l.needed;
+    for (const gap of l.coverageGaps ?? []) {
+      const n = Math.min(gap.demonstrations, remaining);
+      if (n <= 0) break;
+      remaining -= n;
+      const params: PlannedRecordCall["params"] = l.segment
+        ? { label: l.segment.base, until: { [l.segment.kind]: n } }
+        : { label: l.label, segment: false };
+      gapCalls.push({ method: "movement.record.start", params, needed: n, reason: "coverage-gap", prompt: gap.prompt, vector: gap.vector });
+    }
+    if (remaining <= 0) continue;
     if (l.segment) {
       const entry = byBase.get(l.segment.base) ?? { quota: {}, needed: 0 };
-      entry.quota[l.segment.kind] = l.needed;
-      entry.needed += l.needed;
+      entry.quota[l.segment.kind] = remaining;
+      entry.needed += remaining;
       byBase.set(l.segment.base, entry);
     } else {
       // Unsegmented datasets hold whole recordings; a gesture quota cannot count them.
-      calls.push({ method: "movement.record.start", params: { label: l.label, segment: false }, needed: l.needed });
+      calls.push({ method: "movement.record.start", params: { label: l.label, segment: false }, needed: remaining });
     }
   }
   for (const [base, { quota, needed }] of byBase) {
     calls.push({ method: "movement.record.start", params: { label: base, until: quota }, needed });
   }
-  return calls.sort((a, b) => b.needed - a.needed || a.params.label.localeCompare(b.params.label));
+  // Count-quota calls first (largest first), then gap calls in plan order (labels sorted, gaps ranked).
+  return [...calls.sort((a, b) => b.needed - a.needed || a.params.label.localeCompare(b.params.label)), ...gapCalls];
 }
 
 /** Held-out count for a label at training time (each episode is held out exactly once in k-fold CV). */

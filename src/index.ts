@@ -1280,6 +1280,7 @@ export type {
   DemonstrationPlanReason,
   LabelDemonstrationPlan,
   LabelLearningCurveSummary,
+  PlannedCoverageGap,
   PlannedRecordCall,
 } from "./movement/plan.js";
 export type {

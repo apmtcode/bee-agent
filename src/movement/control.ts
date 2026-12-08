@@ -525,13 +525,45 @@ export class MovementControlService {
     }
     const withCurves = optionalBoolean(params, "learningCurve") === true;
     const curves = withCurves ? (await this.learningCurves(params, record, datasets.map((d) => d.label))).curves : undefined;
+    const maxCoverageGaps = optionalNumber(params, "maxCoverageGaps");
+    if (maxCoverageGaps !== undefined && !(Number.isInteger(maxCoverageGaps) && maxCoverageGaps >= 0)) {
+      throw new MovementControlError("INVALID_REQUEST", "maxCoverageGaps must be a non-negative integer");
+    }
+    const coverage = optionalBoolean(params, "coverage") === true ? await this.planCoverage(params, record, datasets) : undefined;
     return planDemonstrations(datasets, record, {
       folds,
       minPerFold: optionalPositive(params, "minPerFold"),
       maxTarget: optionalPositive(params, "maxTarget"),
       retrainFraction,
       ...(curves ? { learningCurves: curves } : {}),
+      ...(coverage ? { coverage } : {}),
+      ...(maxCoverageGaps !== undefined ? { maxCoverageGaps } : {}),
     });
+  }
+
+  /**
+   * Coverage maps for `movement.plan { coverage: true }`: one per planned label
+   * the saved model serves (default grid and gate thresholds, overridable with
+   * the `movement.coverage` threshold params). Requires `model`.
+   */
+  private async planCoverage(
+    params: Params,
+    record: MovementPromotionRecord | undefined,
+    datasets: Array<{ label: string }>,
+  ): Promise<MovementCoverageMap[]> {
+    const modelName = optionalString(params, "model");
+    if (!record || modelName === undefined) throw new MovementControlError("INVALID_REQUEST", "coverage: true requires model");
+    const name = validModelName(this.store, modelName);
+    const model: MovementModel | undefined = await this.store.loadAnyModel(name);
+    if (!model) throw new MovementControlError("NOT_FOUND", `no movement model: ${name}`);
+    const options: CoverageMapOptions = {};
+    for (const key of ["maxSpreadRatio", "maxExtrapolation", "maxNovelty"] as const) {
+      const value = optionalPositive(params, key);
+      if (value !== undefined) options[key] = value;
+    }
+    const served = new Set(model.labels());
+    const labels = [...new Set([...datasets.map((d) => d.label), ...record.labels])].filter((l) => served.has(l)).sort();
+    return labels.map((label) => mapMovementCoverage(model, label, options));
   }
 
   /**

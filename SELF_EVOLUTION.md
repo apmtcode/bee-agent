@@ -6,6 +6,49 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-07 (run 71, local): coverage gaps → demonstration planner (`movement/plan.ts`, `movement.plan { coverage: true }`)
+
+**Audited:** the run-69 coverage map and the demonstration planner. The map
+showed *which* drags a model would refuse, but `movement.plan` still asked
+for demonstrations only by count (CV folds, plausibility, uncertain winners,
+learning curves). A label could meet every count quota and still be refused
+for whole regions of the plane. The planner then reported "ready" while
+replay kept refusing. Took the ROADMAP item "Coverage gaps → planner".
+
+**Changes (additive):**
+- `planDemonstrations` accepts `coverage: MovementCoverageMap[]` and
+  `maxCoverageGaps` (default 3). For each supported map, the top gaps become
+  `coverageGaps` on the label plan (centre, spread, distance range, vector,
+  demonstrations, severity, prompt) plus `coveredFraction`. They raise the
+  target to `episodes + Σ gap demonstrations` with reason `"coverage-gap"`.
+  Gap demonstrations are new data in specific regions, so they add to the
+  stored count and bypass `maxTarget`; `maxCoverageGaps` bounds them instead.
+  Unsupported maps (no uncertainty) are ignored.
+- `buildRecordCalls` emits one `movement.record.start` per gap, carrying
+  `reason: "coverage-gap"`, the gap's `prompt` and representative `vector`.
+  Segmented labels route through the base label with a per-kind `until`
+  quota. Gap calls take their demonstrations first; the count-quota call gets
+  only the remainder, so record calls always sum to `totalNeeded` (no double
+  counting). `describePlan` lists the gap prompts.
+- `movement.plan { model, coverage: true, maxCoverageGaps?, maxSpreadRatio?,
+  maxExtrapolation?, maxNovelty? }` loads the saved model and maps every
+  planned label it serves. Without a model it fails with `INVALID_REQUEST`,
+  and `maxCoverageGaps` is validated before any sweep runs.
+- Export: `PlannedCoverageGap`.
+
+**Test results:** 7 new tests (`plan-coverage.test.ts`: unit tests on
+synthetic maps, plus an RPC test on a rightward-only MLP whose planned gap
+prompts match `mapMovementCoverage`). `npm run build` ✅. `npm test` ✅
+**960/960** across 101 files. `tsc -p tsconfig.src.json` clean.
+
+**New idea (ROADMAP):** *Gap-closure verification.* After a retrain, re-map
+coverage and mark each previously planned gap closed, shrunk, or still open.
+A gap that stays open after its demonstrations were recorded means the model
+kind can't express that region. The planner should escalate to
+`try-another-kind` instead of asking for the same drags forever.
+
+---
+
 ## 2026-12-07 (run 70, local): recovery recipes — bounded automatic recovery with a ledger (`shared/recovery-recipes.ts`)
 
 **Audited:** claw-code `runtime/src/recovery_recipes.rs` (941 lines). bee-agent
