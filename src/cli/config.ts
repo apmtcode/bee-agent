@@ -37,12 +37,47 @@ export type OperatorCliHookEvent =
   | "ApprovalRequested"
   | "ApprovalResolved";
 
+/**
+ * OSV package-malware pre-flight mode (`security.osvCheck`).
+ * `off` skips the check; `fail-open` (the default when unset) blocks only
+ * confirmed malware; `fail-closed` also blocks packages OSV could not vouch for.
+ */
+export type OperatorCliOsvCheckMode = "off" | "fail-open" | "fail-closed";
+
 export type OperatorCliExecutionConfig = {
   permissionMode: OperatorCliPermissionMode;
   invalidPermissionMode?: string;
   hooks: Record<OperatorCliHookEvent, string[]>;
   unsupportedHookKeys: string[];
+  /** Present only when configured; undefined behaves as `fail-open`. */
+  osvCheck?: OperatorCliOsvCheckMode;
+  /** Raw `security.osvCheck` value that was not recognised (falls back to `fail-open`). */
+  invalidOsvCheck?: string;
 };
+
+/** Parse a raw `security.osvCheck` value. Booleans map to on/off for convenience. */
+export function parseOsvCheckMode(raw: unknown): OperatorCliOsvCheckMode | undefined {
+  if (raw === false) return "off";
+  if (raw === true) return "fail-open";
+  if (typeof raw !== "string") return undefined;
+  const normalized = raw.trim().toLowerCase().replace(/[_\s]+/g, "-");
+  switch (normalized) {
+    case "off":
+    case "none":
+    case "disabled":
+      return "off";
+    case "fail-open":
+    case "on":
+    case "open":
+      return "fail-open";
+    case "fail-closed":
+    case "closed":
+    case "strict":
+      return "fail-closed";
+    default:
+      return undefined;
+  }
+}
 
 const SUPPORTED_PERMISSION_MODES = new Set<OperatorCliPermissionMode>([
   "default",
@@ -159,8 +194,14 @@ export function resolveOperatorCliExecutionConfig(
     }
   }
 
+  const rawSecurity = merged.security;
+  const rawOsvCheck = isConfigObject(rawSecurity) ? rawSecurity.osvCheck : undefined;
+  const osvCheck = parseOsvCheckMode(rawOsvCheck);
+
   return {
     permissionMode,
+    ...(osvCheck ? { osvCheck } : {}),
+    ...(rawOsvCheck !== undefined && !osvCheck ? { invalidOsvCheck: String(rawOsvCheck) } : {}),
     ...(typeof rawPermissionMode === "string" && !SUPPORTED_PERMISSION_MODES.has(rawPermissionMode as OperatorCliPermissionMode)
       ? { invalidPermissionMode: rawPermissionMode }
       : {}),

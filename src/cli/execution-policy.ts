@@ -2,7 +2,13 @@ import { execFile } from "node:child_process";
 import process from "node:process";
 import { promisify } from "node:util";
 import { describeBashRisks, validateBashCommand } from "../shared/bash-validation.js";
-import type { OperatorCliExecutionConfig, OperatorCliHookEvent, OperatorCliPermissionMode } from "./config.js";
+import type { MalwareScanReport, MalwareVerdict } from "../shared/package-malware.js";
+import type {
+  OperatorCliExecutionConfig,
+  OperatorCliHookEvent,
+  OperatorCliOsvCheckMode,
+  OperatorCliPermissionMode,
+} from "./config.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -54,7 +60,50 @@ export type OperatorPreToolUseDecision = {
   additionalContext?: string;
   action: OperatorExecutionAction;
   results: OperatorPreToolUseHookResult[];
+  /** OSV pre-flight result for the (hook-rewritten) command, when a scan ran. */
+  malwareScan?: OperatorMalwareGateResult;
 };
+
+/** Anything that can scan a shell command line — `OsvMalwareChecker` or a test double. */
+export type OperatorMalwareScanner = {
+  checkShell(commandLine: string): Promise<MalwareScanReport>;
+};
+
+export type OperatorMalwareGateResult = {
+  mode: OperatorCliOsvCheckMode;
+  /** True when the command must not run under `mode`. */
+  blocked: boolean;
+  report: MalwareScanReport;
+  /** Block message (blocked) or a fail-open advisory note (unchecked packages). */
+  message?: string;
+};
+
+/**
+ * Apply an OSV-check mode to a scan report. The mode — not the checker's own
+ * `failClosed` flag — decides whether "could not check" blocks, so one shared
+ * checker (and its TTL cache) can serve sessions with different policies.
+ */
+export function applyOsvCheckMode(report: MalwareScanReport, mode: OperatorCliOsvCheckMode): OperatorMalwareGateResult {
+  const malware = report.verdicts.filter((v): v is Extract<MalwareVerdict, { status: "malware" }> => v.status === "malware");
+  const unknown = report.verdicts.filter((v): v is Extract<MalwareVerdict, { status: "unknown" }> => v.status === "unknown");
+  const lines: string[] = [];
+  if (malware.length > 0 && report.message) {
+    lines.push(...report.message.split("\n").filter((line) => !line.startsWith("BLOCKED: Could not verify")));
+  }
+  if (mode === "fail-closed") {
+    for (const v of unknown) {
+      lines.push(`BLOCKED: Could not verify package '${v.package.name}' (${v.package.ecosystem}) against OSV: ${v.error}`);
+    }
+  }
+  if (lines.length > 0) {
+    return { mode, blocked: true, report, message: lines.join("\n") };
+  }
+  if (unknown.length > 0) {
+    const names = unknown.map((v) => `${v.package.name} (${v.package.ecosystem})`).join(", ");
+    return { mode, blocked: false, report, message: `OSV malware check unavailable for ${names}; proceeding (fail-open).` };
+  }
+  return { mode, blocked: false, report };
+}
 
 export type OperatorHookContext = {
   event: OperatorCliHookEvent;
@@ -212,6 +261,12 @@ export async function runOperatorCommandHooks(params: {
 export async function runOperatorPreToolUseHooks(params: {
   config: OperatorCliExecutionConfig;
   action: OperatorExecutionAction;
+  /**
+   * OSV package-malware pre-flight. Runs after the hooks, on the command the
+   * hooks produced (a hook could rewrite `npx safe` into `npx evil`). Skipped
+   * when absent, when `config.osvCheck` is `off`, or when a hook already denied.
+   */
+  malwareScanner?: OperatorMalwareScanner;
 }): Promise<OperatorPreToolUseDecision> {
   const results = (await runOperatorHooks({
     config: params.config,
@@ -259,12 +314,45 @@ export async function runOperatorPreToolUseHooks(params: {
     }
   }
 
+  let malwareScan: OperatorMalwareGateResult | undefined;
+  const osvMode = params.config.osvCheck ?? "fail-open";
+  if (params.malwareScanner && osvMode !== "off" && outcome !== "deny") {
+    let report: MalwareScanReport;
+    try {
+      report = await params.malwareScanner.checkShell(action.command);
+    } catch (error) {
+      // A scanner crash is "could not check": the mode decides, never an uncaught throw.
+      const detail = error instanceof Error ? error.message : String(error);
+      report = { blocked: false, verdicts: [], message: detail };
+      malwareScan = osvMode === "fail-closed"
+        ? { mode: osvMode, blocked: true, report, message: `BLOCKED: OSV malware check failed: ${detail}` }
+        : { mode: osvMode, blocked: false, report, message: `OSV malware check failed (${detail}); proceeding (fail-open).` };
+    }
+    if (malwareScan) {
+      if (malwareScan.blocked) {
+        outcome = "deny";
+        reason = malwareScan.message;
+      } else if (malwareScan.message) {
+        additionalContext = additionalContext ? `${additionalContext}\n${malwareScan.message}` : malwareScan.message;
+      }
+    } else if (report.verdicts.length > 0) {
+      malwareScan = applyOsvCheckMode(report, osvMode);
+      if (malwareScan.blocked) {
+        outcome = "deny";
+        reason = malwareScan.message;
+      } else if (malwareScan.message) {
+        additionalContext = additionalContext ? `${additionalContext}\n${malwareScan.message}` : malwareScan.message;
+      }
+    }
+  }
+
   return {
     outcome,
     ...(reason ? { reason } : {}),
     ...(additionalContext ? { additionalContext } : {}),
     action,
     results,
+    ...(malwareScan ? { malwareScan } : {}),
   };
 }
 

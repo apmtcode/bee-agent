@@ -13,6 +13,7 @@ export {
 export {
   OperatorCliConfigLoader,
   deepMergeConfig,
+  parseOsvCheckMode,
   resolveOperatorCliExecutionConfig,
   resolveOperatorCliStatusLineConfig,
   setProjectPermissionModeConfig,
@@ -22,12 +23,14 @@ export {
   type OperatorCliConfigSource,
   type OperatorCliConfigValue,
   type OperatorCliExecutionConfig,
+  type OperatorCliOsvCheckMode,
   type OperatorCliStatusLineConfig,
   type OperatorCliHookEvent,
   type OperatorCliPermissionMode,
   type OperatorCliRuntimeConfig,
 } from "./cli/config.js";
 export {
+  applyOsvCheckMode,
   buildOperatorExecutionFingerprint,
   evaluateOperatorExecutionAction,
   runOperatorCommandHooks,
@@ -38,6 +41,8 @@ export {
   type OperatorExecutionPolicyDecision,
   type OperatorHookContext,
   type OperatorHookResult,
+  type OperatorMalwareGateResult,
+  type OperatorMalwareScanner,
   type OperatorPreToolUseDecision,
   type OperatorPreToolUseHookParsedOutput,
   type OperatorPreToolUseHookResult,

@@ -11,7 +11,9 @@ import {
   runOperatorPreToolUseHooks,
   type OperatorExecutionAction,
   type OperatorHookResult,
+  type OperatorMalwareScanner,
 } from "../cli/execution-policy.js";
+import { OsvMalwareChecker } from "../shared/package-malware.js";
 import { FileApprovalStore } from "../control-plane/approval-store.js";
 import {
   InMemoryApprovalManager,
@@ -105,6 +107,12 @@ export type StandaloneOperatorOptions = {
   backgroundTaskIsProcessRunning?: ConstructorParameters<typeof FileBackgroundTaskStore>[2];
   executionConfig?: OperatorCliExecutionConfig;
   delivery?: OperatorDeliveryService;
+  /**
+   * OSV package-malware scanner for command pre-flight. Defaults to one lazily
+   * created `OsvMalwareChecker` shared by every session (so its TTL cache spans
+   * them). Inject a double in tests; `security.osvCheck: off` disables it.
+   */
+  malwareScanner?: OperatorMalwareScanner;
 };
 
 export type StartSessionParams = {
@@ -401,7 +409,8 @@ export type OperatorRuntimeEventType =
   | "capture.consent-revoked"
   | "capture.browser-recorded"
   | "capture.device-recorded"
-  | "capture.os-recorded";
+  | "capture.os-recorded"
+  | "security.malware-blocked";
 
 export class StandaloneOperatorRuntime {
   get rootDir(): string {
@@ -431,6 +440,7 @@ export class StandaloneOperatorRuntime {
   private readonly transcriptsDir: string;
   private approvalsReady: Promise<void> | null = null;
   private executionConfig?: OperatorCliExecutionConfig;
+  private malwareScanner?: OperatorMalwareScanner;
 
   constructor(private readonly options: StandaloneOperatorOptions) {
     this.events = new OperatorEventBus({ replayLimit: options.replayLimit ?? 200 });
@@ -1059,6 +1069,14 @@ export class StandaloneOperatorRuntime {
     return task;
   }
 
+  /** The shared OSV scanner (injected, or created on first use). */
+  getMalwareScanner(): OperatorMalwareScanner {
+    if (!this.malwareScanner) {
+      this.malwareScanner = this.options.malwareScanner ?? new OsvMalwareChecker();
+    }
+    return this.malwareScanner;
+  }
+
   async authorizeCommandExecution(params: {
     sessionId?: string;
     cwd: string;
@@ -1100,9 +1118,25 @@ export class StandaloneOperatorRuntime {
       const preToolUse = await runOperatorPreToolUseHooks({
         config: params.executionConfig,
         action,
+        ...(params.executionConfig.osvCheck === "off" ? {} : { malwareScanner: this.getMalwareScanner() }),
       });
       effectiveAction = preToolUse.action;
       preHookResults = [...preToolUse.results];
+      if (preToolUse.malwareScan?.blocked) {
+        this.events.publish({
+          type: "security.malware-blocked",
+          payload: {
+            ...(params.sessionId ? { sessionId: params.sessionId } : {}),
+            kind: params.kind,
+            source: params.source,
+            command: effectiveAction.command,
+            mode: preToolUse.malwareScan.mode,
+            message: preToolUse.malwareScan.message,
+            verdicts: preToolUse.malwareScan.report.verdicts,
+          },
+          ts: Date.now(),
+        });
+      }
       if (preToolUse.outcome === "deny") {
         return {
           allowed: false,

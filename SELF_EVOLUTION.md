@@ -6,6 +6,40 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-08 (run 76, local): OSV malware pre-flight wired into command execution
+
+**Audited:** run 74's `OsvMalwareChecker` (hermes-agent `tools/osv_check.py`
+port) was a library nobody called. Traced the execution path:
+`StandaloneOperatorRuntime.authorizeCommandExecution` →
+`runOperatorPreToolUseHooks` → `background.start` / `skill.command`.
+
+**Changed:**
+- `cli/config.ts`: `security.osvCheck: off | fail-open | fail-closed`
+  (`parseOsvCheckMode`; aliases + booleans; unrecognised values surface as
+  `invalidOsvCheck`). Field is only present when configured; unset = fail-open.
+- `cli/execution-policy.ts`: `runOperatorPreToolUseHooks({ malwareScanner })`
+  scans **after** the hooks, on the rewritten command (a hook could turn
+  `npx safe` into `npx evil`). `applyOsvCheckMode(report, mode)` decides
+  blocking from the policy mode rather than the checker's `failClosed`, so one
+  shared checker/TTL cache serves every session. Fail-open unknowns become an
+  `additionalContext` note; scanner crashes follow the mode instead of being
+  caught by the runtime's generic "pre-command hook blocked" path (which would
+  have silently failed closed). Skipped when `off` or a hook already denied.
+- `orchestrator/operator-runtime.ts`: lazily created shared checker
+  (`getMalwareScanner`, injectable `malwareScanner` option); blocks publish a
+  `security.malware-blocked` event with session, command, mode and verdicts.
+
+**Tests:** new `cli/osv-preflight.test.ts` (9 tests, fake OSV fetch) + a
+runtime end-to-end test (block + event + `off` bypass). Build ✅,
+`typecheck:src` ✅, `npm test` ✅ **1021/1021** (106 files).
+
+**New idea (ROADMAP):** malware-block approval escape hatch — fail-closed
+"could not check" blocks become `request-approval` with the unchecked package
+list; confirmed `MAL-*` stays a hard deny; overrides recorded per
+`ecosystem:name@version`.
+
+---
+
 ## 2026-12-08 (run 75, local): persisted plan history (`movement/plan-history.ts`, `movement.plan.history`)
 
 **Audited:** the run-73 gap-closure flow. Verification needed the client to

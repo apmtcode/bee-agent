@@ -69,13 +69,23 @@ unchecked items are queued. Keep this richer than you found it each run.
 ## Capability parity (audit reference agents → port gaps)
 - [x] **OSV package-malware pre-flight** (run 74) — `OsvMalwareChecker` +
       `extractPackagesFromShell`.
-- [ ] **Wire the malware pre-flight into execution** (next): make
-      `runOperatorPreToolUseHooks` (async already) call
-      `OsvMalwareChecker.checkShell` for bash/background commands. A `blocked`
-      report becomes `deny` with the reference message. Share one checker per
-      operator runtime so its TTL cache spans sessions. Add a config flag
-      `security.osvCheck: off | fail-open | fail-closed`. Also run it on
-      MCP/plugin server launch specs once bee-agent spawns MCP servers.
+- [x] **Wire the malware pre-flight into execution** (run 76) —
+      `runOperatorPreToolUseHooks({ malwareScanner })` scans the hook-rewritten
+      command after hooks run; `security.osvCheck: off | fail-open |
+      fail-closed` (default fail-open, booleans accepted) via
+      `applyOsvCheckMode`; one lazily created shared `OsvMalwareChecker` per
+      runtime (`getMalwareScanner`, injectable `malwareScanner` option);
+      blocks publish `security.malware-blocked`. Scanner crashes follow the
+      mode instead of throwing.
+- [ ] Run the OSV pre-flight on MCP/plugin server launch specs
+      (`checker.checkCommand(command, args)`) once bee-agent spawns MCP servers.
+- [ ] **Malware-block approval escape hatch** (new idea, run 76): a fail-closed
+      "could not check" block (not confirmed malware) should be convertible to
+      `request-approval` with the unchecked package list in the approval
+      metadata, so an offline operator can consciously proceed. Confirmed
+      `MAL-*` blocks stay hard denies. Record the human's override in the
+      approval ledger keyed by `ecosystem:name@version` so the same package is
+      not re-asked within the TTL.
 - [ ] **Lockfile-diff malware scan** (new idea, run 74): after a `npm i`/`pip
       install` runs, diff `package-lock.json`/`uv.lock` before vs after and
       OSV-check every *transitive* package that appeared (POST

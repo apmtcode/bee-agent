@@ -327,6 +327,47 @@ describe("StandaloneOperatorRuntime", () => {
     });
   });
 
+  it("blocks known-malware package launches via the OSV pre-flight and publishes security.malware-blocked", async () => {
+    const scanned: string[] = [];
+    const runtime = new StandaloneOperatorRuntime({
+      rootDir: await makeTempDir(),
+      malwareScanner: {
+        checkShell: async (commandLine) => {
+          scanned.push(commandLine);
+          const pkg = { ecosystem: "npm" as const, name: "evil-pkg", kind: "run" as const, launcher: "npx", context: "top" as const };
+          return commandLine.includes("evil-pkg")
+            ? { blocked: true, verdicts: [{ status: "malware" as const, package: pkg, advisories: [{ id: "MAL-1", malwareIds: ["MAL-1"] }], cached: false }], message: "BLOCKED: Package 'evil-pkg' (npm) has known malware advisories: MAL-1. Details: MAL-1" }
+            : { blocked: false, verdicts: [] };
+        },
+      },
+    });
+    const blocked = await runtime.authorizeCommandExecution({
+      sessionId: "sess-1",
+      cwd: runtime.rootDir,
+      command: "npx -y evil-pkg",
+      kind: "background.start",
+      source: "cli",
+      executionConfig: resolveOperatorCliExecutionConfig({}),
+    });
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.message).toContain("BLOCKED: Package 'evil-pkg'");
+    expect(runtime.events.snapshot((e) => e.type === "security.malware-blocked")[0]?.payload).toMatchObject({
+      sessionId: "sess-1",
+      command: "npx -y evil-pkg",
+      mode: "fail-open",
+    });
+
+    const off = await runtime.authorizeCommandExecution({
+      cwd: runtime.rootDir,
+      command: "npx -y evil-pkg",
+      kind: "background.start",
+      source: "cli",
+      executionConfig: resolveOperatorCliExecutionConfig({ security: { osvCheck: "off" } }),
+    });
+    expect(off.allowed).toBe(true);
+    expect(scanned).toEqual(["npx -y evil-pkg"]);
+  });
+
   it("reuses approval flow for PreToolUse request-approval", async () => {
     const executionConfig = resolveOperatorCliExecutionConfig({
       hooks: {
