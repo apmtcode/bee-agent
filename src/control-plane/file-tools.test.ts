@@ -209,6 +209,73 @@ describe("FileToolService over the control plane", () => {
     expect((await call("file.read", { path: "s.txt", sessionId: "../evil" })).error?.message).toMatch(/invalid sessionId/);
   });
 
+  it("attributes stale refusals to the sibling session that wrote the file", async () => {
+    write("shared.ts", "let x = 1;\nlet y = 2;\n");
+    await call("file.read", { path: "shared.ts", sessionId: "alice" });
+    await call("file.read", { path: "shared.ts", sessionId: "bob" });
+    const bobEdit = await call("file.edit", { path: "shared.ts", oldString: "y = 2", newString: "y = 3", sessionId: "bob" });
+    expect(bobEdit.result).toMatchObject({ ok: true });
+
+    const aliceEdit = await call("file.edit", { path: "shared.ts", oldString: "x = 1", newString: "x = 9", sessionId: "alice" });
+    expect(aliceEdit.result).toMatchObject({
+      ok: false,
+      errorKind: "stale",
+      conflict: { kind: "sibling_write", writer: { agentId: "bob" } },
+    });
+    expect(aliceEdit.result.error).toMatch(/sibling agent "bob"/);
+    expect(readDisk("shared.ts")).toBe("let x = 1;\nlet y = 3;\n");
+
+    const conflicts = await call("file.conflicts", { sessionId: "alice" });
+    expect(conflicts.result).toMatchObject({
+      sessionId: "alice",
+      staleCount: 1,
+      siblingWrites: [{ path: "shared.ts", writer: "bob", afterRead: true }],
+    });
+    expect((await call("file.conflicts", { sessionId: "bob" })).result).toMatchObject({ staleCount: 0, siblingWrites: [] });
+
+    // An external (non-session) change stays a plain stale refusal with no attribution.
+    await call("file.read", { path: "shared.ts", sessionId: "alice" });
+    expect((await call("file.conflicts", { sessionId: "alice" })).result.staleCount).toBe(0);
+    write("shared.ts", "external\n");
+    const external = await call("file.edit", { path: "shared.ts", oldString: "x = 1", newString: "x = 9", sessionId: "alice" });
+    expect(external.result).toMatchObject({ ok: false, errorKind: "stale" });
+    expect(external.result.conflict).toBeUndefined();
+  });
+
+  it("names the sibling writer in a patch read-gate and records undo writes", async () => {
+    write("m.txt", "one\n");
+    await call("file.read", { path: "m.txt", sessionId: "s1" });
+    await call("file.read", { path: "m.txt", sessionId: "s2" });
+    await call("file.edit", { path: "m.txt", oldString: "one", newString: "two", sessionId: "s2" });
+    const patch = "*** Begin Patch\n*** Update File: m.txt\n-two\n+three\n*** End Patch";
+    const gated = await call("file.applyPatch", { patch, sessionId: "s1" });
+    expect(gated.result.unread).toEqual([{ path: "m.txt", reason: "stale", writer: { agentId: "s2", at: expect.any(Number) } }]);
+    expect(gated.result.error).toMatch(/by session "s2"/);
+
+    // s1 re-reads, then s2 undoes: s1 is stale again, attributed to s2's undo.
+    await call("file.read", { path: "m.txt", sessionId: "s1" });
+    expect((await call("file.undo", { path: "m.txt", sessionId: "s2" })).result).toMatchObject({ ok: true });
+    expect((await call("file.conflicts", { sessionId: "s1" })).result.siblingWrites).toEqual([
+      { path: "m.txt", writer: "s2", at: expect.any(Number), afterRead: true },
+    ]);
+  });
+
+  it("serializes concurrent edits to one file across sessions (no lost update)", async () => {
+    write("race.txt", "a\nb\n");
+    await call("file.read", { path: "race.txt", sessionId: "s1" });
+    await call("file.read", { path: "race.txt", sessionId: "s2" });
+    const [r1, r2] = await Promise.all([
+      call("file.edit", { path: "race.txt", oldString: "a", newString: "A", sessionId: "s1" }),
+      call("file.edit", { path: "race.txt", oldString: "b", newString: "B", sessionId: "s2" }),
+    ]);
+    // Exactly one wins; the loser is refused as stale (attributed), never silently clobbering.
+    const outcomes = [r1.result.ok, r2.result.ok].sort();
+    expect(outcomes).toEqual([false, true]);
+    const loser = r1.result.ok ? r2.result : r1.result;
+    expect(loser).toMatchObject({ errorKind: "stale", conflict: { kind: "sibling_write" } });
+    expect(["A\nb\n", "a\nB\n"]).toContain(readDisk("race.txt"));
+  });
+
   it("persists the journal so undo survives a restart", async () => {
     write("p.txt", "v1\n");
     await call("file.read", { path: "p.txt" });

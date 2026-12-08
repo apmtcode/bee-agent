@@ -1067,6 +1067,8 @@ export {
   FileToolService,
   isFileToolMethod,
   type FileApplyPatchSummary,
+  type FileConflictsSummary,
+  type FileEditSummary,
   type FileHistorySummary,
   type FileReadSummary,
   type FileToolMethod,
@@ -1349,3 +1351,12 @@ export {
   type StepExecutors,
   type StepOutcome,
 } from "./shared/recovery-recipes.js";
+export {
+  FileStateRegistry,
+  type FileStaleKind,
+  type FileStaleVerdict,
+  type FileStateRegistryOptions,
+  type ReadStamp,
+  type SiblingWrite,
+  type WriteStamp,
+} from "./shared/file-state.js";

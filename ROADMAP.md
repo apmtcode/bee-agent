@@ -89,6 +89,7 @@ unchecked items are queued. Keep this richer than you found it each run.
       further `tools/` candidates: `patch_parser.py` (V4A patches, DONE run 52),
       `url_safety.py` (SSRF guard, DONE run 50), `ansi_strip.py`,
       `tool_result_storage.py` (DONE run 61), `schema_sanitizer.py` (DONE run 64).
+      Run 72 ported `tools/file_state.py` → `shared/file-state.ts`.
 - [x] **Context compaction** (`shared/context-compressor.ts`) — run 57.
       Port of hermes `context_compressor.py`: tool-output pruning pre-pass
       (dedupe, one-liners, JSON-safe arg shrinking, screenshot strip),
@@ -114,6 +115,17 @@ unchecked items are queued. Keep this richer than you found it each run.
       more mangled `default`/`const` literals), OpenAI/Responses/Anthropic
       formats, typed `SchemaFix` reports, and `classifySchemaRejection` +
       `recoverToolSchemas` for one-shot reactive retries.
+- [x] **Cross-session file state guard** (`shared/file-state.ts`) — run 72.
+      Port of hermes `tools/file_state.py`: sibling-write attribution on
+      stale refusals, per-path async locks around edit/patch (fixes a
+      cross-session lost-update race), `file.conflicts` RPC.
+- [ ] **Subagent change digest**: on delegation completion, use
+      `FileStateRegistry.writesSince(parent, start, knownReads(parent))` to
+      append "files you read that the subagent changed" (+ diff stats from
+      `file.history`) to the delegation result, so the parent re-reads
+      exactly those.
+- [ ] Lock `file.undo`/`file.redo` paths too (resolve the target entries
+      first, then `withPathLocks`); today undo only notes its writes.
 - [ ] Wire `sanitizeToolSchemas` into every outbound tool list (MCP
       ingestion, plugin tools, the Anthropic proxy) and `recoverToolSchemas`
       into the provider retry path: on a 400 classified as a schema

@@ -44,11 +44,12 @@ import {
   FileToolError,
   isFileToolMethod,
   type FileApplyPatchSummary,
+  type FileConflictsSummary,
+  type FileEditSummary,
   type FileHistorySummary,
   type FileReadSummary,
   type FileToolService,
 } from "./file-tools.js";
-import type { FileEditResult } from "../shared/file-edit.js";
 import type { UndoResult } from "../shared/edit-journal.js";
 import type { DemonstrationPlan } from "../movement/plan.js";
 import type { AuditTrailVerification } from "../movement/audit-guard.js";
@@ -125,12 +126,13 @@ export interface ControlPlaneResultMap {
   "movement.audit.verify": AuditTrailVerification;
   "movement.audit.tail": MovementAuditTailSummary;
   "file.read": FileReadSummary;
-  "file.edit": FileEditResult;
-  "file.multiEdit": FileEditResult;
+  "file.edit": FileEditSummary;
+  "file.multiEdit": FileEditSummary;
   "file.applyPatch": FileApplyPatchSummary;
   "file.undo": UndoResult;
   "file.redo": UndoResult;
   "file.history": FileHistorySummary;
+  "file.conflicts": FileConflictsSummary;
   "cron.list": Awaited<ReturnType<OperatorCronService["listJobs"]>>;
   "cron.create": Awaited<ReturnType<OperatorCronService["createJob"]>>;
   "cron.runs": Awaited<ReturnType<OperatorCronService["listRuns"]>>;

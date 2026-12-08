@@ -6,6 +6,61 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-08 (run 72, local): cross-session file state guard (`shared/file-state.ts`, `file.conflicts`)
+
+**Audited:** hermes-agent `tools/file_state.py` (332 lines) against bee-agent's
+file stack. Inside one session, `FileReadTracker` already requires a read
+before an edit and refuses stale edits by content hash. Across sessions (or
+subagents) sharing one `FileToolService` there was no coordination. A stale
+refusal could not say *who* changed the file. Two sessions editing the same
+file concurrently could also race: the hash check and the write are separate
+awaits, so both edits could pass the check and the second write would silently
+overwrite the first (a lost update). I demonstrated the race below by
+removing the locks.
+
+**Changes (additive):**
+- New `FileStateRegistry`: per-agent read stamps, a global last writer per
+  path, per-path async mutexes, `checkStale` → typed verdict
+  (`sibling_write | external_change | partial_read | not_read`, with writer
+  attribution), `writesSince` (for delegation reminders), `siblingWrites`,
+  `knownReads`, size caps (least-recently-touched entries dropped first), and a
+  `disabled` switch. Improvements over hermes: ordering uses a monotonic
+  sequence (hermes's wall-clock compare could not order a write in the same
+  ms as a read); external drift uses content hashes, not mtime;
+  `withPathLocks` takes several paths in sorted order, so overlapping
+  multi-file patches can't deadlock.
+- `FileToolService` shares one registry across its sessions (or takes an
+  injected one via `fileState`). `file.read` records reads. `file.edit` and
+  `file.multiEdit` hold the path lock for the whole edit, note writes, and add
+  `conflict` (plus a message line) to stale refusals caused by a sibling.
+  `file.applyPatch` plans, locks every touched path (including `movedFrom`),
+  then re-plans under the locks. Its read-gate `stale` entries carry `writer`.
+  `file.undo` and `file.redo` note their writes.
+- New RPC `file.conflicts { sessionId }` returns the files this session read
+  whose last writer is another session, with `afterRead` and `staleCount`.
+  It is typed in `ControlPlaneResultMap`.
+- Exports: `FileStateRegistry`, `FileStaleVerdict`, `SiblingWrite`,
+  `FileEditSummary`, `FileConflictsSummary`, and related types.
+
+**Test results:** 14 new tests: 11 for the registry (same-ms ordering, caps,
+lock serialization, release on throw, no deadlock on reversed multi-path sets)
+and 3 for RPC integration (attribution, patch gate plus undo attribution,
+concurrent-edit race). With locking disabled the race test fails, so it
+really guards the lost update. `tsc -p tsconfig.src.json` clean.
+`npm run build` ✅. `npm test` ✅ **974/974** across 102 files. One run
+showed a single unhandled error that did not reproduce in 3 full reruns or in
+6 isolated reruns of the new files. It matches the known flake class (see the
+ROADMAP flake items).
+
+**New idea (ROADMAP):** *Subagent change digest.* When a delegated subagent
+finishes, call `writesSince(parent, delegationStart, knownReads(parent))`.
+Append a compact digest to the delegation result: for each file the parent
+had read, give the writer and the `file.history` diff stats. The parent then
+re-reads exactly those files instead of all of them, or none, which is the
+current failure mode.
+
+---
+
 ## 2026-12-07 (run 71, local): coverage gaps → demonstration planner (`movement/plan.ts`, `movement.plan { coverage: true }`)
 
 **Audited:** the run-69 coverage map and the demonstration planner. The map

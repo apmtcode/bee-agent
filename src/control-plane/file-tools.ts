@@ -12,6 +12,13 @@
  *                      deleted file must have been fully read and be unchanged
  *                      since (the same gate as file.edit), journaled as a batch
  *   file.undo / file.redo / file.history → the session's EditJournal
+ *   file.conflicts   → files this session read that another session wrote since
+ *
+ * Sessions share one `FileStateRegistry` (hermes `file_state.py` port): every
+ * edit/patch holds per-path async locks for its whole read→modify→write, so two
+ * sessions can't interleave writes to one file; every write is attributed, so a
+ * stale refusal names the sibling session that changed the file (`conflict` /
+ * `writer`), and `file.conflicts` lists what changed under a session.
  *
  * State is per session (`sessionId` param, default "default"): one read
  * tracker and one edit journal each. With `stateDir` set the journal is
@@ -49,6 +56,7 @@ import {
   type FileEditResult,
 } from "../shared/file-edit.js";
 import { FileSafetyPolicy } from "../shared/file-safety.js";
+import { FileStateRegistry, type FileStaleVerdict, type SiblingWrite } from "../shared/file-state.js";
 import { FUZZY_STRATEGIES, type FuzzyEdit, type FuzzyStrategy } from "../shared/fuzzy-match.js";
 import { applyV4APatch, createNodeV4AFileSystem, type V4AApplyResult } from "../shared/v4a-patch.js";
 
@@ -60,6 +68,7 @@ export const FILE_TOOL_METHODS = [
   "file.undo",
   "file.redo",
   "file.history",
+  "file.conflicts",
 ] as const;
 
 export type FileToolMethod = (typeof FILE_TOOL_METHODS)[number];
@@ -95,7 +104,23 @@ export type FileReadSummary = {
 };
 
 /** Read-gate failure for a V4A patch, reported per path. */
-export type PatchReadGateFailure = { path: string; reason: "not_read" | "partial" | "stale" };
+export type PatchReadGateFailure = {
+  path: string;
+  reason: "not_read" | "partial" | "stale";
+  /** For `stale`: the sibling session whose write invalidated this session's read. */
+  writer?: { agentId: string; at: number };
+};
+
+/** `FileEditResult` plus, on a stale refusal caused by another session, who wrote it. */
+export type FileEditSummary = FileEditResult & { conflict?: FileStaleVerdict };
+
+export type FileConflictsSummary = {
+  sessionId: string;
+  /** Files this session read whose last writer is another session (workspace-relative). */
+  siblingWrites: SiblingWrite[];
+  /** How many of those invalidated this session's view (`afterRead`). */
+  staleCount: number;
+};
 
 export type FileApplyPatchSummary =
   | (Extract<V4AApplyResult, { ok: true }> & { batchId?: string; journalIds: string[] })
@@ -121,6 +146,8 @@ export type FileToolServiceOptions = {
   /** Characters of content returned by `file.read` before it is windowed. Default 256 KiB. */
   maxReadChars?: number;
   now?: () => number;
+  /** Shared cross-session file state. Default: one registry per service. */
+  fileState?: FileStateRegistry;
 };
 
 type Session = { tracker: FileReadTracker; journal: EditJournal; editor: FileEditor };
@@ -139,6 +166,7 @@ export class FileToolService {
   private readonly requireRead: boolean;
   private readonly maxFileBytes: number;
   private readonly maxReadChars: number;
+  readonly fileState: FileStateRegistry;
 
   constructor(private readonly options: FileToolServiceOptions) {
     this.root = path.resolve(options.root);
@@ -149,6 +177,7 @@ export class FileToolService {
     this.requireRead = options.requireRead ?? true;
     this.maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_EDIT_FILE_BYTES;
     this.maxReadChars = options.maxReadChars ?? DEFAULT_MAX_READ_CHARS;
+    this.fileState = options.fileState ?? new FileStateRegistry(options.now ? { now: options.now } : {});
   }
 
   async handle(method: FileToolMethod, params: Params): Promise<unknown> {
@@ -172,6 +201,8 @@ export class FileToolService {
         return this.undo(method, params);
       case "file.history":
         return this.history(params);
+      case "file.conflicts":
+        return this.conflicts(params);
     }
   }
 
@@ -206,7 +237,8 @@ export class FileToolService {
   // ---- file.read ---------------------------------------------------------
 
   private async read(params: Params): Promise<FileReadSummary> {
-    const session = this.session(optionalString(params, "sessionId"));
+    const sessionId = optionalString(params, "sessionId") ?? "default";
+    const session = this.session(sessionId);
     const absolute = this.confine(requireString(params, "path"));
     const verdict = this.policy.check("read", absolute);
     if (!verdict.allowed) throw new FileToolError("INVALID_REQUEST", verdict.message ?? "read denied");
@@ -252,6 +284,8 @@ export class FileToolService {
     if (totalLines === 0) start = end = 0;
     const partial = totalLines > 0 && (start > 1 || end < totalLines);
     session.tracker.recordRead(absolute, full, { partial });
+    const sha256 = sha256Text(full);
+    this.fileState.recordRead(sessionId, absolute, { partial, sha256 });
     return {
       path: absolute,
       relativePath: this.relative(absolute),
@@ -260,20 +294,31 @@ export class FileToolService {
       endLine: end,
       totalLines,
       partial,
-      sha256: sha256Text(full),
+      sha256,
     };
   }
 
   // ---- file.edit / file.multiEdit ----------------------------------------
 
-  private async edit(params: Params, edits: FuzzyEdit[]): Promise<FileEditResult> {
-    const session = this.session(optionalString(params, "sessionId"));
+  private async edit(params: Params, edits: FuzzyEdit[]): Promise<FileEditSummary> {
+    const sessionId = optionalString(params, "sessionId") ?? "default";
+    const session = this.session(sessionId);
     const absolute = this.confine(requireString(params, "path"));
-    return session.editor.edit({
-      path: absolute,
-      edits,
-      maxStrategy: this.strategyFor(params),
-      ...(optionalBoolean(params, "dryRun") ? { dryRun: true } : {}),
+    const maxStrategy = this.strategyFor(params);
+    const dryRun = optionalBoolean(params, "dryRun") ?? false;
+    return this.fileState.withPathLock(absolute, async (): Promise<FileEditSummary> => {
+      const result = await session.editor.edit({ path: absolute, edits, maxStrategy, ...(dryRun ? { dryRun: true } : {}) });
+      if (result.ok) {
+        if (!result.dryRun) this.fileState.noteWrite(sessionId, absolute, { sha256: result.sha256After });
+        return result;
+      }
+      if (result.errorKind === "stale") {
+        const conflict = this.fileState.checkStale(sessionId, absolute);
+        if (conflict?.kind === "sibling_write") {
+          return { ...result, error: `${result.error}\n${conflict.message}`, conflict };
+        }
+      }
+      return result;
     });
   }
 
@@ -294,7 +339,28 @@ export class FileToolService {
     if (!plan.ok) return plan;
 
     // Physical confinement (symlinks) for every touched path.
-    for (const change of plan.changes) this.confine(change.path);
+    const touched: string[] = [];
+    for (const change of plan.changes) {
+      touched.push(this.confine(change.path));
+      if (change.movedFrom) touched.push(this.confine(change.movedFrom));
+    }
+    // Hold every touched path for the gate → apply → journal sequence; re-plan
+    // under the locks so a write that landed while we waited is seen.
+    return this.fileState.withPathLocks(touched, () =>
+      this.applyPatchLocked(sessionId, session, patch, files, options, dryRun),
+    );
+  }
+
+  private async applyPatchLocked(
+    sessionId: string,
+    session: Session,
+    patch: string,
+    files: ReturnType<typeof createNodeV4AFileSystem>,
+    options: { maxStrategy: FuzzyStrategy; allowOverwrite: boolean },
+    dryRun: boolean,
+  ): Promise<FileApplyPatchSummary> {
+    const plan = await applyV4APatch(patch, files, { ...options, dryRun: true });
+    if (!plan.ok) return plan;
 
     if (this.requireRead) {
       const unread: PatchReadGateFailure[] = [];
@@ -303,12 +369,19 @@ export class FileToolService {
         const record = session.tracker.get(path.resolve(this.root, change.path));
         if (!record) unread.push({ path: change.path, reason: "not_read" });
         else if (record.partial) unread.push({ path: change.path, reason: "partial" });
-        else if (record.sha256 !== sha256Text(change.before)) unread.push({ path: change.path, reason: "stale" });
+        else if (record.sha256 !== sha256Text(change.before)) {
+          const verdict = this.fileState.checkStale(sessionId, path.resolve(this.root, change.path));
+          unread.push({
+            path: change.path,
+            reason: "stale",
+            ...(verdict?.kind === "sibling_write" && verdict.writer ? { writer: verdict.writer } : {}),
+          });
+        }
       }
       if (unread.length > 0) {
         const errors = unread.map((u) =>
           u.reason === "stale"
-            ? `${u.path}: modified since it was read; read it again`
+            ? `${u.path}: modified since it was read${u.writer ? ` (by session "${u.writer.agentId}")` : ""}; read it again`
             : `${u.path}: ${u.reason === "partial" ? "only partially read" : "not read"}; read it fully before patching`,
         );
         return {
@@ -351,6 +424,8 @@ export class FileToolService {
       if (entry) recorded.push(entry);
       if (change.after === null) session.tracker.forget(absolute);
       else session.tracker.recordRead(absolute, change.after);
+      this.fileState.noteWrite(sessionId, absolute, change.after === null ? {} : { sha256: sha256Text(change.after) });
+      if (change.movedFrom) this.fileState.noteWrite(sessionId, path.resolve(this.root, change.movedFrom));
     }
     return { ...applied, ...(batchId ? { batchId } : {}), journalIds: recorded.map((e) => e.id) };
   }
@@ -368,7 +443,24 @@ export class FileToolService {
       ...(target ? { path: this.confine(target) } : {}),
       ...(optionalBoolean(params, "dryRun") ? { dryRun: true } : {}),
     };
-    return method === "file.undo" ? session.journal.undo(request) : session.journal.redo(request);
+    const result = method === "file.undo" ? await session.journal.undo(request) : await session.journal.redo(request);
+    if (result.ok && !result.dryRun) {
+      const sessionId = optionalString(params, "sessionId") ?? "default";
+      for (const entry of result.recorded) {
+        this.fileState.noteWrite(sessionId, entry.path, entry.sha256After === null ? {} : { sha256: entry.sha256After });
+      }
+    }
+    return result;
+  }
+
+  private conflicts(params: Params): FileConflictsSummary {
+    const sessionId = optionalString(params, "sessionId") ?? "default";
+    this.session(sessionId); // validates the id
+    const siblingWrites = this.fileState
+      .siblingWrites(sessionId)
+      .filter((w) => isInside(this.root, w.path))
+      .map((w) => ({ ...w, path: this.relative(w.path) }));
+    return { sessionId, siblingWrites, staleCount: siblingWrites.filter((w) => w.afterRead).length };
   }
 
   private async history(params: Params): Promise<FileHistorySummary> {
