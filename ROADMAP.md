@@ -778,11 +778,22 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       `mapMovementCoverage` for each other registered candidate kind trained
       on the same data and name the kind (if any) that covers the stuck
       region in the advice (`advice: "try-another-kind", suggestedKind`).
-- [ ] **Coverage-delta promotion check**: diff a candidate's coverage map
-      against the incumbent's on `movement.train`; refuse (or require
-      `acceptCoverageLoss`) when > N% of previously covered cells become
-      uncovered — a regression CV error cannot see. Record per-sector deltas
-      in the promotion record.
+- [x] **Coverage-delta promotion check** (run 77, `movement/coverage-delta.ts`):
+      `movement.train { coverageCheck: true, maxCoverageLoss?, acceptCoverageLoss? }`
+      maps incumbent vs candidate per shared label before persisting; a label
+      losing > `maxCoverageLoss` (default 0.2) of its covered cells blocks the
+      promotion (nothing written) unless accepted. Per-label lost/gained/
+      unverifiable + per-sector deltas land in `record.coverage`.
+- [ ] **Coverage-preserving distillation** (new idea, run 77): when the
+      coverage check blocks, generate pseudo-demonstrations from the incumbent
+      at the lost direction × distance cells (plausibility-gated, `provenance:
+      "distilled"`, down-weighted), retrain once, and re-check — so losing
+      real data in one region doesn't force "keep old vs accept loss".
+- [ ] **Coverage check on by default for gated kinds**: once timing is
+      measured, default `coverageCheck` on whenever the incumbent is an
+      `mlp-ensemble` (the only kind with a confidence gate today), and surface
+      `unverifiable` > 0 as a warning when a gated incumbent would be replaced
+      by an ungated kind.
 - [ ] **Uncertainty-driven demonstration requests**: log every confidence
       refusal (label, direction bin, distance bin) and have
       `planDemonstrations` emit targeted quotas ("3 drags toward ~240°,

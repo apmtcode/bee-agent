@@ -6,6 +6,57 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-08 (run 77, local): coverage-delta promotion check (`movement/coverage-delta.ts`, `movement.train { coverageCheck }`)
+
+**Audited:** the movement promotion gate (`promotion.ts`). It compares
+candidates only by cross-validated reproduction error, plus a `regressed`
+warning vs the previous record. Neither can see that a retrained
+`mlp-ensemble` now *refuses* drags the incumbent served: e.g. after
+quarantining/relabeling a session, the new model's confidence gate quietly
+shrinks, and the first sign is a `movement.replay` refusal in production.
+
+**Changed:**
+- New `movement/coverage-delta.ts`: `diffMovementCoverage(incumbentMap,
+  candidateMap)` diffs two coverage maps cell by cell → lost / gained /
+  `unverifiable` (incumbent-covered cells the candidate can't assess, so a
+  kind with no confidence gate can't pass silently as "no loss"), lost
+  fraction, and per-direction sectors (worst loss first, with lost distance
+  bins). Non-comparable when grids/labels differ or the incumbent is
+  unsupported. `evaluateCoverageDelta(deltas, { maxLossFraction = 0.2,
+  acceptCoverageLoss })` → blocked / accepted / exceeded + one-line message.
+  `MovementCoverageLossError` carries the deltas.
+- `trainAndPromoteMovementModel({ coverageCheck: { maxLossFraction?,
+  acceptCoverageLoss?, map? } })`: after fitting the winner and **before
+  anything is persisted**, maps the incumbent artifact and the candidate over
+  the same grid for every shared label. Blocked → throws (incumbent model and
+  promotion record untouched). Otherwise records `coverage { maxLossFraction,
+  accepted, exceeded, message, labels }` in the promotion record.
+- `movement.train` RPC: `coverageCheck: true`, `maxCoverageLoss` (validated
+  [0,1]), `acceptCoverageLoss`; a block surfaces as `INVALID_REQUEST`
+  "candidate not promoted — coverage check BLOCKED …". Summary carries
+  `coverage`; `describeTraining` appends the coverage message.
+- Barrel exports in `src/index.ts`.
+
+**Tests:** `coverage-delta.test.ts` (8): sector counting, unknown →
+unverifiable, non-comparable grids/labels/incumbent, threshold/accept/validate,
+and an end-to-end store test — incumbent `mlp-ensemble` trained on rightward +
+downward drags, store holding only the rightward half → promotion throws, model
+file byte-identical, no record written; with `acceptCoverageLoss` it promotes
+and records the delta; retraining against itself loses nothing.
+`control.test.ts`: RPC `coverageCheck: true` path and `maxCoverageLoss` range
+validation. `npm run build` ✅, `npm test` ✅ **1029/1029** (107 files). No
+new `tsc` errors in touched files.
+
+**New idea (logged to ROADMAP):** **Coverage-preserving distillation** — when
+the check blocks, instead of forcing the operator to choose between "keep old"
+and "accept loss", synthesize pseudo-demonstrations from the *incumbent* inside
+the lost sectors (`generate` at the lost direction × distance cells, filtered by
+the plausibility gate), add them with `provenance: "distilled"` and low weight,
+and retrain once. The candidate inherits the incumbent's coverage where real
+data vanished, while real demonstrations still dominate where they exist.
+
+---
+
 ## 2026-12-08 (run 76, local): OSV malware pre-flight wired into command execution
 
 **Audited:** run 74's `OsvMalwareChecker` (hermes-agent `tools/osv_check.py`

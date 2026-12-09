@@ -170,6 +170,11 @@ describe("movement control plane", () => {
     expect(trained.result.message).toContain(`desk: ${trained.result.winner.kind} selected`);
     expect(trained.result.scores.length).toBeGreaterThanOrEqual(2);
 
+    // Coverage-delta check against the incumbent: template/regression have no confidence gate, so nothing is comparable.
+    const checked = await server.handle({ method: "movement.train", params: { name: "desk", folds: 4, coverageCheck: true } });
+    expect(checked).toMatchObject({ ok: true, result: { coverage: { accepted: false, exceeded: [], maxLossFraction: 0.2 } } });
+    if (checked.ok) expect(checked.result.message).toContain("coverage check: nothing comparable");
+
     await expect(server.handle({ method: "movement.models.get", params: { name: "desk" } })).resolves.toMatchObject({
       ok: true,
       result: { name: "desk", winner: trained.result.winner },
@@ -210,6 +215,10 @@ describe("movement control plane", () => {
     await expect(server.handle({ method: "movement.train", params: { name: "d", strategy: "best" } })).resolves.toMatchObject({
       ok: false,
       error: { code: "INVALID_REQUEST" },
+    });
+    await expect(server.handle({ method: "movement.train", params: { name: "d", maxCoverageLoss: 2 } })).resolves.toMatchObject({
+      ok: false,
+      error: { code: "INVALID_REQUEST", message: "maxCoverageLoss must be in [0, 1]" },
     });
   });
 

@@ -1,5 +1,6 @@
 import { assessMovementConfidence, type MovementConfidence } from "./confidence.js";
 import { mapMovementCoverage, type CoverageMapOptions, type MovementCoverageMap } from "./coverage-map.js";
+import { MovementCoverageLossError } from "./coverage-delta.js";
 import {
   createActuationStack,
   guardedReplay,
@@ -255,6 +256,8 @@ export type MovementTrainSummary = {
   plausibilityLabels: string[];
   /** Quarantined demonstrations per trained label excluded from this run. */
   quarantined?: Record<string, number>;
+  /** Coverage-delta check vs the incumbent (`coverageCheck: true`). */
+  coverage?: MovementPromotionRecord["coverage"];
   /** One-line, human-readable outcome for CLIs and chat channels. */
   message: string;
 };
@@ -786,6 +789,18 @@ export class MovementControlService {
         throw new MovementControlError("INVALID_REQUEST", (error as Error).message);
       }
     }
+    const maxCoverageLoss = optionalNumber(params, "maxCoverageLoss");
+    if (maxCoverageLoss !== undefined && (maxCoverageLoss < 0 || maxCoverageLoss > 1)) {
+      throw new MovementControlError("INVALID_REQUEST", "maxCoverageLoss must be in [0, 1]");
+    }
+    const acceptCoverageLoss = optionalBoolean(params, "acceptCoverageLoss");
+    const coverageCheck =
+      optionalBoolean(params, "coverageCheck") || maxCoverageLoss !== undefined || acceptCoverageLoss !== undefined
+        ? {
+            ...(maxCoverageLoss !== undefined ? { maxLossFraction: maxCoverageLoss } : {}),
+            ...(acceptCoverageLoss !== undefined ? { acceptCoverageLoss } : {}),
+          }
+        : undefined;
     let result: Awaited<ReturnType<typeof trainAndPromoteMovementModel>>;
     try {
       result = await trainAndPromoteMovementModel(this.store, {
@@ -795,9 +810,13 @@ export class MovementControlService {
         ...(candidates ? { candidates } : {}),
         folds: optionalPositive(params, "folds"),
         minRelativeImprovement: optionalNumber(params, "minRelativeImprovement"),
+        ...(coverageCheck ? { coverageCheck } : {}),
       });
     } catch (error) {
       if (error instanceof MovementConsentError) throw error;
+      if (error instanceof MovementCoverageLossError) {
+        throw new MovementControlError("INVALID_REQUEST", `${name}: candidate not promoted — ${error.message}`);
+      }
       if (error instanceof Error && /no training episodes/.test(error.message)) {
         throw new MovementControlError("INVALID_REQUEST", error.message);
       }
@@ -830,6 +849,7 @@ export class MovementControlService {
       plausibilityPath,
       plausibilityLabels: profile.labels.map((l) => l.label),
       ...(record.quarantined ? { quarantined: record.quarantined } : {}),
+      ...(record.coverage ? { coverage: record.coverage } : {}),
       message: describeTraining(record),
     };
   }
@@ -1416,7 +1436,8 @@ export function describeTraining(record: MovementPromotionRecord): string {
   const warn = record.regressed ? " WARNING: regressed vs previous model." : "";
   const held = record.quarantined ? Object.values(record.quarantined).reduce((n, c) => n + c, 0) : 0;
   const quarantined = held > 0 ? ` ${held} quarantined demonstration(s) excluded.` : "";
-  return `${record.name}: ${record.winner.kind} selected (${record.reason}) on ${record.episodes} episodes / ${record.labels.length} labels${err}.${routes}${quarantined}${warn}`;
+  const coverage = record.coverage ? ` ${record.coverage.message}.` : "";
+  return `${record.name}: ${record.winner.kind} selected (${record.reason}) on ${record.episodes} episodes / ${record.labels.length} labels${err}.${routes}${quarantined}${coverage}${warn}`;
 }
 
 export function describeReplay(summary: MovementReplaySummary): string {

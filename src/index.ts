@@ -651,6 +651,14 @@ export {
 } from "./movement/confidence.js";
 export type { MovementConfidence, MovementConfidenceOptions } from "./movement/confidence.js";
 export {
+  diffMovementCoverage,
+  evaluateCoverageDelta,
+  describeCoverageDelta,
+  MovementCoverageLossError,
+  DEFAULT_MAX_COVERAGE_LOSS,
+} from "./movement/coverage-delta.js";
+export type { MovementCoverageDelta, CoverageDeltaSector, CoverageDeltaVerdict } from "./movement/coverage-delta.js";
+export {
   mapMovementCoverage,
   logDistanceBins,
   renderCoverage,

@@ -4,6 +4,14 @@ import { MixtureMovementModel } from "./mixture-model.js";
 import { RegressionMovementModel } from "./regression-model.js";
 import { MlpMovementModel } from "./mlp-model.js";
 import type { FileMovementDatasetStore, SerializableMovementModel } from "./store.js";
+import { mapMovementCoverage, type CoverageMapOptions } from "./coverage-map.js";
+import {
+  diffMovementCoverage,
+  evaluateCoverageDelta,
+  MovementCoverageLossError,
+  type CoverageDeltaVerdict,
+  type MovementCoverageDelta,
+} from "./coverage-delta.js";
 
 /**
  * Model promotion gate.
@@ -346,6 +354,27 @@ export type MovementPromotionRecord = {
    * run (see `FileMovementDatasetStore.quarantine`). Absent when none were.
    */
   quarantined?: Record<string, number>;
+  /**
+   * Coverage-delta check vs the incumbent model (`coverageCheck` option):
+   * per-label lost/gained confidence-gate cells. Absent when not requested or
+   * when there was no incumbent artifact to compare against.
+   */
+  coverage?: {
+    maxLossFraction: number;
+    accepted: boolean;
+    exceeded: string[];
+    message: string;
+    labels: Record<string, Omit<MovementCoverageDelta, "label">>;
+  };
+};
+
+export type CoverageCheckOptions = {
+  /** Largest fraction of a label's incumbent-covered cells the candidate may lose. Default 0.2. */
+  maxLossFraction?: number;
+  /** Promote even when a label exceeds `maxLossFraction` (recorded as `accepted`). */
+  acceptCoverageLoss?: boolean;
+  /** Grid/threshold options for both maps (must match to be comparable). */
+  map?: CoverageMapOptions;
 };
 
 export type TrainAndPromoteOptions = {
@@ -364,6 +393,13 @@ export type TrainAndPromoteOptions = {
    * disagree; if every label picks the same candidate the plain model is saved.
    */
   strategy?: "single" | "per-label";
+  /**
+   * Compare the candidate's coverage map against the incumbent artifact's
+   * before persisting. A label losing more than `maxLossFraction` of its
+   * covered cells throws `MovementCoverageLossError` and nothing is written,
+   * unless `acceptCoverageLoss` is set.
+   */
+  coverageCheck?: CoverageCheckOptions;
   now?: () => Date;
 };
 
@@ -432,6 +468,7 @@ export async function trainAndPromoteMovementModel(
     model = chosen.create();
     model.train(episodes);
   }
+  const coverage = options.coverageCheck ? await checkCoverageAgainstIncumbent(store, options.name, model, labels, options.coverageCheck) : undefined;
   const modelPath = await store.saveModel(options.name, model);
   const quarantined = await store.quarantineCounts(labels);
 
@@ -471,9 +508,53 @@ export async function trainAndPromoteMovementModel(
       : {}),
     regressed,
     ...(Object.keys(quarantined).length > 0 ? { quarantined } : {}),
+    ...(coverage ? { coverage } : {}),
   };
   const recordPath = await store.savePromotionRecord(options.name, record);
   return { record, model, modelPath, recordPath };
+}
+
+/**
+ * Map the incumbent artifact and the freshly trained candidate over the same
+ * grid for every shared label and diff them. Throws `MovementCoverageLossError`
+ * (before anything is persisted) when the verdict is blocked.
+ */
+async function checkCoverageAgainstIncumbent(
+  store: FileMovementDatasetStore,
+  name: string,
+  candidate: SerializableMovementModel,
+  labels: string[],
+  options: CoverageCheckOptions,
+): Promise<MovementPromotionRecord["coverage"]> {
+  // Validate the threshold up-front so a bad option fails even without an incumbent.
+  evaluateCoverageDelta([], options);
+  let incumbent;
+  try {
+    incumbent = await store.loadAnyModel(name);
+  } catch {
+    return undefined; // unreadable / unknown-kind artifact: nothing trustworthy to protect
+  }
+  if (!incumbent) return undefined;
+  const incumbentLabels = new Set(incumbent.labels());
+  const candidateLabels = new Set(candidate.labels());
+  const deltas: MovementCoverageDelta[] = [];
+  for (const label of labels) {
+    if (!incumbentLabels.has(label) || !candidateLabels.has(label)) continue;
+    const before = mapMovementCoverage(incumbent, label, options.map);
+    const after = mapMovementCoverage(candidate, label, options.map);
+    deltas.push(diffMovementCoverage(before, after));
+  }
+  const verdict: CoverageDeltaVerdict = evaluateCoverageDelta(deltas, options);
+  if (verdict.blocked) throw new MovementCoverageLossError(deltas, verdict);
+  const byLabel: Record<string, Omit<MovementCoverageDelta, "label">> = {};
+  for (const { label, ...rest } of deltas) byLabel[label] = rest;
+  return {
+    maxLossFraction: verdict.maxLossFraction,
+    accepted: verdict.accepted,
+    exceeded: verdict.exceeded,
+    message: verdict.message,
+    labels: byLabel,
+  };
 }
 
 /** Per-label incumbents: the previous route's kind, else the previous single-kind winner. */
