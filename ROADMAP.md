@@ -804,9 +804,24 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       `planDemonstrations` emit targeted quotas ("3 drags toward ~240°,
       250–400 px"). Retraining then closes exactly the hole that caused the
       refusal (active learning from the safety gate).
-- [ ] Ensemble uncertainty for the ridge model itself (bootstrap ridge
-      heads are cheap, closed form), so the default `regression` kind gets the
-      confidence gate too, not only `mlp-ensemble`.
+- [x] **Bootstrap ridge uncertainty** (run 79): `RegressionMovementModel({
+      bootstrap: K })` fits K−1 bootstrap ridge heads per directed label (head 0
+      = full fit, so generation is byte-identical) plus input-range and k-NN
+      coverage state; `uncertainty()` returns `source: "ridge-bootstrap"` so
+      `assessMovementConfidence`, `movement.replay` refusals, coverage maps and
+      the coverage-delta check now work for the default kind. Registered as
+      candidate `regression-bootstrap` (K=8, kind stays `regression`). Shared
+      helpers moved to `movement/uncertainty-utils.ts` (no import cycle).
+- [ ] **Make `regression-bootstrap` the default `regression` candidate** once
+      a run confirms CV timing parity (it should be ~K× a 6×6 solve) — then
+      every promoted default model is gated and `coverageCheck` stops seeing
+      `unverifiable` cells for ridge incumbents.
+- [ ] **Gate-strength metric** (new idea, run 79): for each gated label,
+      record the fraction of a held-out CV fold the confidence gate would
+      *refuse* and the mean error of refused vs accepted held-out requests.
+      A useful gate refuses rarely and the refused requests have much higher
+      error; surface it in the promotion record so `maxSpreadRatio` /
+      `maxNovelty` can be tuned from data instead of constants.
 - [ ] GRU/sequence model over raw event streams (MLX export via
       `src/training`) for labels whose timing, not just path, is non-linear.
 - [ ] **Per-sample uncertainty**: keep the ridge residual covariance per head

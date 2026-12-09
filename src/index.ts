@@ -591,6 +591,8 @@ export type {
 } from "./movement/model.js";
 export {
   RegressionMovementModel,
+  MAX_REGRESSION_BOOTSTRAP,
+  REGRESSION_INPUT_FEATURES,
   benchmarkMovementModels,
   fitRidge as fitMovementRidge,
   solveLinearSystem as solveMovementLinearSystem,
@@ -598,6 +600,7 @@ export {
 export type {
   MovementBenchmarkEntry,
   RegressionFitHook,
+  RegressionHeadUncertainty,
   RegressionMovementModelOptions,
   RegressionOutputAdjuster,
   RegressionTrainingReport,
@@ -614,6 +617,7 @@ export {
   DEFAULT_MOVEMENT_CANDIDATES,
   MLP_MOVEMENT_CANDIDATE,
   MLP_ENSEMBLE_MOVEMENT_CANDIDATE,
+  REGRESSION_BOOTSTRAP_MOVEMENT_CANDIDATE,
   MOVEMENT_CANDIDATE_REGISTRY,
   MOVEMENT_PROMOTION_RECORD_VERSION,
   resolveMovementCandidates,
@@ -642,6 +646,7 @@ export {
   fitCoverage as fitMovementCoverage,
   coverageNovelty as movementCoverageNovelty,
 } from "./movement/mlp-model.js";
+export type { MovementCoverageSummary as MovementCoverageFeatureSummary } from "./movement/uncertainty-utils.js";
 export {
   assessMovementConfidence,
   movementUncertainty,

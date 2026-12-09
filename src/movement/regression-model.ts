@@ -22,6 +22,16 @@ import {
   type MovementModel,
   type MovementTrainingReport,
 } from "./model.js";
+import type { MovementUncertainty } from "./mlp-model.js";
+import {
+  MAX_COVERAGE_POINTS,
+  bootstrapRows,
+  coverageNovelty,
+  fitCoverage,
+  memberSpread,
+  quantile,
+  type MovementCoverageSummary,
+} from "./uncertainty-utils.js";
 
 /**
  * Learned movement model #2: per-label ridge regression from the requested
@@ -49,7 +59,43 @@ export type RegressionMovementModelOptions = {
   lambda?: number;
   /** Samples per canonical path. Default RESAMPLE_POINTS (32). */
   points?: number;
+  /**
+   * Bootstrap ridge heads per directed label (2–16; 0/1 = off, the default).
+   * Head 0 is always the full-data fit, so generation is unchanged; the extra
+   * heads are fitted on bootstrap resamples and their disagreement, plus
+   * input-range extrapolation and coverage novelty, give the default
+   * `regression` kind the same confidence gate as `mlp-ensemble` — at closed-form
+   * cost (a 6×6 solve per head).
+   */
+  bootstrap?: number;
+  /** Directed demonstrations a label needs before bootstrap heads are fitted. Default 4. */
+  minBootstrapDemonstrations?: number;
+  /** Seed for the bootstrap resamples. Default 1. */
+  seed?: number;
 };
+
+/** Per-label uncertainty state of a bootstrap ridge head. */
+export type RegressionHeadUncertainty = {
+  /** Bootstrap weight matrices (same shape as `weights`), heads 2..K. */
+  members: number[][][];
+  /** Mean / std of the non-bias features over the demonstrations. */
+  inputMean: number[];
+  inputStd: number[];
+  /** Range of the standardised features over the demonstrations. */
+  zMin: number[];
+  zMax: number[];
+  /** Raw non-bias demonstration features for the k-NN novelty check (≥ 3 demos). */
+  coverage?: MovementCoverageSummary;
+  /** In-sample head disagreement (canonical path units). */
+  spreadCalibration: { p50: number; p95: number; max: number };
+};
+
+export const MAX_REGRESSION_BOOTSTRAP = 16;
+/** Names of the non-bias directed features (same as the MLP's inputs). */
+export const REGRESSION_INPUT_FEATURES = ["logDistance", "cos", "sin", "cos2", "sin2"] as const;
+/** Smallest in-sample spread the ratio is taken against (chord fractions). */
+const MIN_RIDGE_CALIBRATED_SPREAD = 0.002;
+const BOOTSTRAP_SEED_STRIDE = 7919;
 
 type RegressionHead = {
   label: string;
@@ -66,6 +112,8 @@ type RegressionHead = {
   meanDurationMs: number;
   /** Training RMSE of the path outputs in canonical units (chord fractions, or px if in place). */
   trainingRmse: number;
+  /** Bootstrap uncertainty (only with `bootstrap ≥ 2` and enough directed demonstrations). */
+  uncertainty?: RegressionHeadUncertainty;
 };
 
 export type SerializedRegressionModel = {
@@ -73,6 +121,8 @@ export type SerializedRegressionModel = {
   version: typeof MOVEMENT_DATASET_VERSION;
   lambda: number;
   points: number;
+  /** Bootstrap settings (absent on artifacts trained without bootstrap). */
+  bootstrap?: { heads: number; minDemonstrations: number; seed: number };
   heads: RegressionHead[];
 };
 
@@ -100,7 +150,14 @@ export type RegressionOutputAdjuster = (fit: {
 }) => number[];
 
 export type RegressionTrainingReport = MovementTrainingReport & {
-  fits: Array<{ label: string; features: number; trainingRmse: number }>;
+  fits: Array<{
+    label: string;
+    features: number;
+    trainingRmse: number;
+    /** Bootstrap heads fitted for the label (1 = full fit only). */
+    heads?: number;
+    spreadCalibration?: RegressionHeadUncertainty["spreadCalibration"];
+  }>;
 };
 
 const DIRECTED_FEATURES = 6;
@@ -186,10 +243,53 @@ export class RegressionMovementModel implements MovementModel {
   private heads = new Map<string, RegressionHead>();
   private readonly lambda: number;
   private readonly points: number;
+  private readonly bootstrap: { heads: number; minDemonstrations: number; seed: number };
 
   constructor(options: RegressionMovementModelOptions = {}) {
     this.lambda = Math.max(0, options.lambda ?? 0.1);
     this.points = Math.max(2, Math.floor(options.points ?? RESAMPLE_POINTS));
+    const heads = Number.isFinite(options.bootstrap) ? Math.floor(options.bootstrap!) : 0;
+    const minDemos = Number.isFinite(options.minBootstrapDemonstrations) ? Math.floor(options.minBootstrapDemonstrations!) : 4;
+    this.bootstrap = {
+      heads: heads >= 2 ? Math.min(MAX_REGRESSION_BOOTSTRAP, heads) : 0,
+      minDemonstrations: Math.max(3, minDemos),
+      seed: Number.isFinite(options.seed) ? Math.floor(options.seed!) : 1,
+    };
+  }
+
+  /** Bootstrap heads + calibration for one directed label; undefined when off or too few demos. */
+  private fitUncertainty(x: number[][], y: number[][], weights: number[][], labelIndex: number): RegressionHeadUncertainty | undefined {
+    const { heads, minDemonstrations, seed } = this.bootstrap;
+    if (heads < 2 || x.length < minDemonstrations) return undefined;
+    const members = Array.from({ length: heads - 1 }, (_, m) => {
+      const rows = bootstrapRows(x.length, seed + labelIndex + (m + 1) * BOOTSTRAP_SEED_STRIDE);
+      return this.fitWithFallback(
+        rows.map((r) => x[r]!),
+        rows.map((r) => y[r]!),
+      );
+    });
+    const inputs = x.map((phi) => phi.slice(1));
+    const width = inputs[0]!.length;
+    const inputMean = Array.from({ length: width }, (_, i) => inputs.reduce((sum, row) => sum + row[i]!, 0) / inputs.length);
+    const inputStd = Array.from({ length: width }, (_, i) => {
+      const sd = Math.sqrt(inputs.reduce((sum, row) => sum + (row[i]! - inputMean[i]!) ** 2, 0) / inputs.length);
+      return sd > 1e-6 ? sd : 1;
+    });
+    const zs = inputs.map((row) => row.map((v, i) => (v - inputMean[i]!) / inputStd[i]!));
+    const all = [weights, ...members];
+    const spreads = x
+      .map((phi) => memberSpread(all.map((w) => predict(w, phi)), 2 * this.points).spread)
+      .sort((a, b) => a - b);
+    const coverage = fitCoverage(inputs);
+    return {
+      members,
+      inputMean,
+      inputStd,
+      zMin: Array.from({ length: width }, (_, i) => Math.min(...zs.map((z) => z[i]!))),
+      zMax: Array.from({ length: width }, (_, i) => Math.max(...zs.map((z) => z[i]!))),
+      ...(coverage ? { coverage } : {}),
+      spreadCalibration: { p50: quantile(spreads, 0.5), p95: quantile(spreads, 0.95), max: spreads[spreads.length - 1]! },
+    };
   }
 
   train(episodes: MovementEpisode[], onFit?: RegressionFitHook): RegressionTrainingReport {
@@ -258,6 +358,7 @@ export class RegressionMovementModel implements MovementModel {
       });
       const chosen = consistent[medoid]!;
       const chosenAnchors = pointerAnchors(chosen.episode)!;
+      const uncertainty = inPlace ? undefined : this.fitUncertainty(x, y, weights, fits.length);
       this.heads.set(label, {
         label,
         demonstrations: consistent.length,
@@ -269,8 +370,14 @@ export class RegressionMovementModel implements MovementModel {
         screen: chosen.episode.screen,
         meanDurationMs: consistent.reduce((s, g) => s + episodeDuration(g.episode), 0) / consistent.length,
         trainingRmse,
+        ...(uncertainty ? { uncertainty } : {}),
       });
-      fits.push({ label, features: x[0]!.length, trainingRmse });
+      fits.push({
+        label,
+        features: x[0]!.length,
+        trainingRmse,
+        ...(uncertainty ? { heads: uncertainty.members.length + 1, spreadCalibration: uncertainty.spreadCalibration } : {}),
+      });
     }
 
     return {
@@ -303,10 +410,9 @@ export class RegressionMovementModel implements MovementModel {
     return [...this.heads.keys()].sort();
   }
 
-  generate(request: MovementGenerateRequest, adjust?: RegressionOutputAdjuster): MovementEpisode {
+  private geometry(request: MovementGenerateRequest): { head: RegressionHead; start: Point; end: Point; chord: number; phi: number[] } {
     const head = this.heads.get(request.label);
     if (!head) throw new Error(`no learned movement for label: ${request.label}`);
-    const screen = request.screen ?? head.screen;
     const start = request.start ?? head.reference.start;
     const end = head.inPlace ? start : (request.end ?? head.reference.end);
     const dx = end.x - start.x;
@@ -315,7 +421,58 @@ export class RegressionMovementModel implements MovementModel {
     if (!head.inPlace && chord < IN_PLACE_THRESHOLD_PX) {
       throw new Error(`label ${request.label} is a directed movement; start and end must differ`);
     }
-    const phi = features(chord, head.refChord, dx, dy, head.inPlace);
+    return { head, start, end, chord, phi: features(chord, head.refChord, dx, dy, head.inPlace) };
+  }
+
+  /** Labels whose heads carry bootstrap uncertainty (the confidence gate applies to these). */
+  gatedLabels(): string[] {
+    return [...this.heads.values()].filter((h) => h.uncertainty).map((h) => h.label).sort();
+  }
+
+  /**
+   * Per-request uncertainty from the bootstrap heads: head disagreement
+   * (calibrated against the in-sample p95), input-range extrapolation in
+   * training std-devs, and k-NN coverage novelty. Undefined for labels without
+   * bootstrap heads (in-place, too few demonstrations, or bootstrap off), so the
+   * confidence gate reports them `supported: false` exactly as before.
+   * Throws like `generate` on unknown labels / degenerate requests.
+   */
+  uncertainty(request: MovementGenerateRequest): MovementUncertainty | undefined {
+    const { head, chord, phi } = this.geometry(request);
+    const u = head.uncertainty;
+    if (!u || head.inPlace) return undefined;
+    const outs = [head.weights, ...u.members].map((w) => predict(w, phi));
+    const { spread, last } = memberSpread(outs, 2 * this.points);
+    const raw = phi.slice(1);
+    let extrapolation = 0;
+    let feature: string | undefined;
+    raw.forEach((v, i) => {
+      const z = (v - u.inputMean[i]!) / u.inputStd[i]!;
+      const beyond = Math.max(u.zMin[i]! - z, z - u.zMax[i]!, 0);
+      if (beyond > extrapolation) {
+        extrapolation = beyond;
+        feature = REGRESSION_INPUT_FEATURES[i] ?? `f${i}`;
+      }
+    });
+    const novelty = u.coverage ? coverageNovelty(u.coverage, raw) : undefined;
+    return {
+      label: head.label,
+      source: "ridge-bootstrap",
+      members: outs.length,
+      spread,
+      spreadPx: spread * chord,
+      durationLogSpread: last,
+      spreadRatio: spread / Math.max(u.spreadCalibration.p95, MIN_RIDGE_CALIBRATED_SPREAD),
+      calibration: u.spreadCalibration,
+      extrapolation,
+      ...(feature ? { feature } : {}),
+      ...(novelty ? { novelty: novelty.novelty, nearestDistance: novelty.nearestDistance } : {}),
+    };
+  }
+
+  generate(request: MovementGenerateRequest, adjust?: RegressionOutputAdjuster): MovementEpisode {
+    const { head, start, end, chord, phi } = this.geometry(request);
+    const screen = request.screen ?? head.screen;
     const raw = predict(head.weights, phi);
     const out = adjust ? adjust({ label: head.label, inPlace: head.inPlace, phi, out: raw, chord }) : raw;
     const n = this.points;
@@ -365,6 +522,7 @@ export class RegressionMovementModel implements MovementModel {
       version: MOVEMENT_DATASET_VERSION,
       lambda: this.lambda,
       points: this.points,
+      ...(this.bootstrap.heads >= 2 ? { bootstrap: { ...this.bootstrap } } : {}),
       heads: [...this.heads.values()],
     };
   }
@@ -373,11 +531,45 @@ export class RegressionMovementModel implements MovementModel {
     if (data.kind !== "regression" || data.version !== MOVEMENT_DATASET_VERSION) {
       throw new Error("unsupported movement model artifact");
     }
-    const model = new RegressionMovementModel({ lambda: data.lambda, points: data.points });
+    const model = new RegressionMovementModel({
+      lambda: data.lambda,
+      points: data.points,
+      ...(data.bootstrap
+        ? { bootstrap: data.bootstrap.heads, minBootstrapDemonstrations: data.bootstrap.minDemonstrations, seed: data.bootstrap.seed }
+        : {}),
+    });
+    const outputs = 2 * data.points + 1;
+    const matrixOk = (w: unknown, width: number) =>
+      Array.isArray(w) &&
+      w.length === width &&
+      w.every((row) => Array.isArray(row) && row.length === outputs && row.every(Number.isFinite));
     for (const head of data.heads) {
       const width = head.inPlace ? 1 : DIRECTED_FEATURES;
-      if (head.weights.length !== width || head.weights.some((row) => row.length !== 2 * data.points + 1)) {
+      if (head.weights.length !== width || head.weights.some((row) => row.length !== outputs)) {
         throw new Error(`corrupt regression head: ${head.label}`);
+      }
+      const u = head.uncertainty;
+      if (u !== undefined) {
+        const inputs = DIRECTED_FEATURES - 1;
+        const vec = (v: unknown) => Array.isArray(v) && v.length === inputs && v.every(Number.isFinite);
+        const ok =
+          !head.inPlace &&
+          Array.isArray(u.members) &&
+          u.members.length >= 1 &&
+          u.members.length < MAX_REGRESSION_BOOTSTRAP &&
+          u.members.every((m) => matrixOk(m, width)) &&
+          [u.inputMean, u.zMin, u.zMax].every(vec) &&
+          vec(u.inputStd) &&
+          u.inputStd.every((v) => v > 0) &&
+          [u.spreadCalibration?.p50, u.spreadCalibration?.p95, u.spreadCalibration?.max].every(Number.isFinite) &&
+          (u.coverage === undefined ||
+            (Array.isArray(u.coverage.points) &&
+              u.coverage.points.length > 0 &&
+              u.coverage.points.length <= MAX_COVERAGE_POINTS &&
+              u.coverage.points.every(vec) &&
+              Number.isFinite(u.coverage.nnP95) &&
+              u.coverage.nnP95 >= 0));
+        if (!ok) throw new Error(`corrupt regression head uncertainty: ${head.label}`);
       }
       model.heads.set(head.label, head);
     }

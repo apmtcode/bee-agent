@@ -6,6 +6,51 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-08 (run 79, local): bootstrap ridge uncertainty — the default `regression` kind gets the confidence gate
+
+**Audited:** the movement confidence gate (`confidence.ts`) and its consumers
+(`movement.replay` refusals, `mapMovementCoverage`, the run-77 coverage-delta
+promotion check). Only `mlp-ensemble` could report uncertainty, so the
+*default* promoted kind (`regression`) was always `supported: false`: it
+replayed any request, coverage maps were all "unknown", and coverage-delta
+saw every ridge-incumbent cell as `unverifiable`.
+
+**Changed (additive, opt-in):**
+- `RegressionMovementModel({ bootstrap: K, minBootstrapDemonstrations = 4,
+  seed = 1 })`: per directed label, K−1 ridge heads on seeded bootstrap
+  resamples (closed form) + standardised feature range + k-NN coverage +
+  in-sample spread calibration (`head.uncertainty`). Head 0 stays the full
+  fit, so generated episodes are identical with or without bootstrap.
+- `uncertainty(request)` → `MovementUncertainty` (`source: "ridge-bootstrap"`)
+  or `undefined` for in-place / thin / non-bootstrap labels, so the gate keeps
+  reporting them unsupported exactly as before. `gatedLabels()` lists gated
+  labels. `confidence.ts` accepts `undefined` from `uncertainty()`.
+- Artifact: optional `bootstrap` settings + per-head `uncertainty`, validated
+  in `fromJSON` (shape, finiteness, positive std, coverage bounds).
+- New candidate `regression-bootstrap` (K=8) in `MOVEMENT_CANDIDATE_REGISTRY`,
+  usable via `movement.train { candidates }`.
+- Refactor: PRNG/bootstrap/spread/quantile/coverage helpers moved from
+  `mlp-model.ts` to `movement/uncertainty-utils.ts` (re-exported, API
+  unchanged) to avoid a regression↔mlp import cycle.
+- Fixed the run-78 source-typecheck regression in `cli/execution-policy.ts`
+  (redundant `outcome !== "deny"` inside a guard that already excluded it);
+  `typecheck:src` is clean again.
+
+**Tests:** new `regression-bootstrap.test.ts` (8): off-by-default, generation
+unchanged, calibrated low disagreement inside coverage, refusal for an
+uncovered direction (sin range) and 9× distance (logDistance), in-place /
+too-few skipped, JSON + store round-trip with corrupt-head rejection,
+determinism by seed, registry candidate with a supported coverage map.
+`npm run build` ✅, `npm test` ✅ **1044/1044** (108 files),
+`tsc -p tsconfig.src.json` ✅ clean.
+
+**New idea (ROADMAP):** *Gate-strength metric* — during CV, measure what
+fraction of held-out requests the gate would refuse and the error of refused
+vs accepted ones, record it in the promotion record, and tune
+`maxSpreadRatio`/`maxNovelty` from that instead of constants.
+
+---
+
 ## 2026-12-08 (run 78, local): OSV `fail-ask` — malware-block approval escape hatch
 
 **Audited:** the OSV pre-flight gate wired in run 76

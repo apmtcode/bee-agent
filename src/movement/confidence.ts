@@ -6,8 +6,8 @@ import type { MovementUncertainty } from "./mlp-model.js";
  *
  * A learned movement model is only trustworthy near the demonstrations it was
  * fitted on. `assessMovementConfidence` asks a model that can report
- * per-request uncertainty (today: `MlpMovementModel`, directly or as a mixture
- * route) whether a request is inside that region:
+ * per-request uncertainty (`MlpMovementModel` ensembles and bootstrap
+ * `RegressionMovementModel`s, directly or as a mixture route) whether a request is inside that region:
  *
  * - `spreadRatio` — an ensemble's members disagree far more than they did on
  *   any demonstration (calibrated in-sample p95), and
@@ -43,7 +43,8 @@ export const DEFAULT_MAX_SPREAD_RATIO = 1.25;
 export const DEFAULT_MAX_EXTRAPOLATION = 1;
 export const DEFAULT_MAX_NOVELTY = 3;
 
-type UncertaintyCapable = { uncertainty(request: MovementGenerateRequest): MovementUncertainty };
+/** `undefined` means "this model/label has no estimate" (reported `supported: false`). */
+type UncertaintyCapable = { uncertainty(request: MovementGenerateRequest): MovementUncertainty | undefined };
 type Routed = { modelFor(label: string): MovementModel | undefined };
 
 function hasUncertainty(model: unknown): model is UncertaintyCapable {

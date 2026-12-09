@@ -81,12 +81,24 @@ export const MLP_ENSEMBLE_MOVEMENT_CANDIDATE: MovementCandidate = Object.freeze(
   create: () => new MlpMovementModel({ ensemble: 5 }),
 });
 
+/**
+ * Ridge regression with 8 bootstrap heads: generates exactly like "regression"
+ * (head 0 is the full-data fit) but reports per-request uncertainty, so the
+ * default model kind gets the `movement.replay` confidence gate and coverage
+ * maps at closed-form cost instead of the MLP ensemble's training time.
+ */
+export const REGRESSION_BOOTSTRAP_MOVEMENT_CANDIDATE: MovementCandidate = Object.freeze({
+  name: "regression-bootstrap",
+  create: () => new RegressionMovementModel({ bootstrap: 8 }),
+});
+
 /** Every built-in candidate by name; `movement.train { candidates }` selects from these. */
 export const MOVEMENT_CANDIDATE_REGISTRY: Readonly<Record<string, MovementCandidate>> = Object.freeze({
   template: DEFAULT_MOVEMENT_CANDIDATES[0]!,
   regression: DEFAULT_MOVEMENT_CANDIDATES[1]!,
   mlp: MLP_MOVEMENT_CANDIDATE,
   "mlp-ensemble": MLP_ENSEMBLE_MOVEMENT_CANDIDATE,
+  "regression-bootstrap": REGRESSION_BOOTSTRAP_MOVEMENT_CANDIDATE,
 });
 
 /**

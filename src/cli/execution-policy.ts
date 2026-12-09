@@ -428,10 +428,9 @@ export async function runOperatorPreToolUseHooks(params: {
           : { mode: osvMode, blocked: false, report, message: `OSV malware check failed (${detail}); proceeding (${osvMode === "fail-ask" ? "operator approval" : "fail-open"}).` };
     }
     if (malwareScan?.approvalRequired) {
-      if (outcome !== "deny") {
-        outcome = "request-approval";
-        reason = reason ? `${reason}\n${malwareScan.message}` : malwareScan.message;
-      }
+      // The outer guard already excludes "deny", so the ask always applies.
+      outcome = "request-approval";
+      reason = reason ? `${reason}\n${malwareScan.message}` : malwareScan.message;
     } else if (malwareScan) {
       if (malwareScan.blocked) {
         outcome = "deny";
