@@ -6,6 +6,43 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-09 (run 80, local): lockfile-diff OSV malware scan — catch transitive-dependency malware
+
+**Audited:** the OSV pre-flight (run 74 port of hermes-agent
+`tools/osv_check.py`, wired runs 76/78). It only checks packages *typed* in a
+command: `npm i express` checks `express` but never the ~60 transitive
+packages npm resolves, which is where real-world malware usually arrives.
+
+**Changed (additive):**
+- `src/shared/lockfile-scan.ts`: line-based parsers for package-lock v1/v2/v3
+  (+ shrinkwrap, aliases, skips links/git/file), pnpm-lock v5/v6/v9 (peer
+  suffixes stripped), yarn.lock classic + berry (workspace/patch/git skipped),
+  uv.lock (`[[package]]`/older `[[distribution]]`, non-registry sources
+  skipped), poetry.lock (`[package.source]` → skipped) and pinned
+  requirements.txt. `snapshotLockfiles` / `diffLockfiles` (added exact
+  versions, removed count, new lockfiles) / `scanLockfileDelta` (cap 5000) /
+  `LockfileGuard` (per-dir baseline, consumed by `scan`) /
+  `isLockfileMutatingCommand`.
+- `OsvMalwareChecker.checkPackagesBatched`: OSV `/v1/querybatch` in ≤1000
+  chunks; batch results only carry ids, so packages with any hit are refined
+  via the per-package `/v1/query` (catches GHSA aliasing MAL-*); cache-aware;
+  failed chunk falls back to per-package queries. `osvBatchEndpoint`.
+- Runtime: `authorizeCommandExecution` baselines the cwd for lockfile-mutating
+  commands (unless `osvCheck: off`); `runPostCommandHooks` →
+  `scanLockfilesAfterCommand` reports malware as a `<osv-lockfile-scan>`
+  PostCommand result + `security.lockfile-malware` event. Options
+  `lockfileScanner` / `lockfileGuard`; defaults to the shared checker.
+
+**Tests:** new `lockfile-scan.test.ts` (15) + 1 runtime integration test.
+`npm run build` ✅, `npm test` ✅ **1060/1060** (109 files),
+`tsc -p tsconfig.src.json` ✅ clean.
+
+**New idea (ROADMAP):** *Install-time sandbox* — run installs with
+`--ignore-scripts` first, scan the lockfile delta, then run lifecycle scripts
+only for the clean set, so a malicious `postinstall` never executes.
+
+---
+
 ## 2026-12-08 (run 79, local): bootstrap ridge uncertainty — the default `regression` kind gets the confidence gate
 
 **Audited:** the movement confidence gate (`confidence.ts`) and its consumers

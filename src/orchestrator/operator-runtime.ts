@@ -15,6 +15,7 @@ import {
   OsvOverrideLedger,
 } from "../cli/execution-policy.js";
 import { OsvMalwareChecker } from "../shared/package-malware.js";
+import { isLockfileMutatingCommand, LockfileGuard, type LockfileBatchScanner } from "../shared/lockfile-scan.js";
 import { FileApprovalStore } from "../control-plane/approval-store.js";
 import {
   InMemoryApprovalManager,
@@ -116,6 +117,14 @@ export type StandaloneOperatorOptions = {
   malwareScanner?: OperatorMalwareScanner;
   /** Override ledger for `security.osvCheck: fail-ask` (default: in-memory, 24h TTL). */
   osvOverrides?: OsvOverrideLedger;
+  /**
+   * Post-install lockfile scanner (OSV querybatch). Defaults to the malware
+   * scanner when it supports `checkPackagesBatched` (the built-in
+   * `OsvMalwareChecker` does); otherwise the post-install scan is skipped.
+   */
+  lockfileScanner?: LockfileBatchScanner;
+  /** Pre/post-install lockfile baseline tracker (default: reads the real fs). */
+  lockfileGuard?: LockfileGuard;
 };
 
 export type StartSessionParams = {
@@ -414,7 +423,8 @@ export type OperatorRuntimeEventType =
   | "capture.device-recorded"
   | "capture.os-recorded"
   | "security.malware-blocked"
-  | "security.malware-override";
+  | "security.malware-override"
+  | "security.lockfile-malware";
 
 export class StandaloneOperatorRuntime {
   get rootDir(): string {
@@ -447,10 +457,12 @@ export class StandaloneOperatorRuntime {
   private malwareScanner?: OperatorMalwareScanner;
   /** `security.osvCheck: fail-ask` overrides, shared by every session of this runtime. */
   readonly osvOverrides: OsvOverrideLedger;
+  readonly lockfileGuard: LockfileGuard;
 
   constructor(private readonly options: StandaloneOperatorOptions) {
     this.events = new OperatorEventBus({ replayLimit: options.replayLimit ?? 200 });
     this.osvOverrides = options.osvOverrides ?? new OsvOverrideLedger();
+    this.lockfileGuard = options.lockfileGuard ?? new LockfileGuard();
     this.approvals = new InMemoryApprovalManager(new FileApprovalStore(path.join(options.rootDir, "approvals.json")));
     this.sessions = new FileSessionStore(path.join(options.rootDir, "sessions.json"));
     this.memory = new FileMemoryStore(path.join(options.rootDir, "memory.json"));
@@ -1206,6 +1218,13 @@ export class StandaloneOperatorRuntime {
         action: effectiveAction,
       });
       preHookResults = [...preHookResults, ...preCommandResults];
+      if (params.executionConfig.osvCheck !== "off" && isLockfileMutatingCommand(effectiveAction.command)) {
+        try {
+          this.lockfileGuard.baseline(effectiveAction.cwd);
+        } catch {
+          // A baseline is best-effort; without one the post-install scan is skipped.
+        }
+      }
       return {
         allowed: true,
         message: preToolUse.additionalContext ?? preToolUse.reason ?? decision.reason,
@@ -1226,6 +1245,71 @@ export class StandaloneOperatorRuntime {
     }
   }
 
+  /**
+   * The scanner used for post-install lockfile diffs: the explicit
+   * `lockfileScanner`, else the malware scanner when it can batch.
+   */
+  private getLockfileScanner(): LockfileBatchScanner | undefined {
+    if (this.options.lockfileScanner) return this.options.lockfileScanner;
+    const scanner = this.getMalwareScanner() as OperatorMalwareScanner & Partial<LockfileBatchScanner>;
+    return typeof scanner.checkPackagesBatched === "function" ? (scanner as unknown as LockfileBatchScanner) : undefined;
+  }
+
+  /**
+   * After a lockfile-mutating command ran, diff the cwd's lockfiles against
+   * the baseline taken at authorization and OSV-check every package the
+   * install introduced (incl. transitive deps the pre-flight never saw).
+   * Malware is reported as a PostCommand result (the install already ran, so
+   * the model/human must remove it) and a `security.lockfile-malware` event.
+   */
+  async scanLockfilesAfterCommand(params: {
+    sessionId?: string;
+    cwd: string;
+    command: string;
+    kind: "background.start" | "skill.command";
+    source: "cli" | "runtime" | "rpc";
+    executionConfig: OperatorCliExecutionConfig;
+  }): Promise<OperatorHookResult[]> {
+    if (params.executionConfig.osvCheck === "off" || !this.lockfileGuard.hasBaseline(params.cwd)) return [];
+    const scanner = this.getLockfileScanner();
+    if (!scanner) return [];
+    try {
+      const result = await this.lockfileGuard.scan(params.cwd, scanner);
+      if (!result.report.blocked) return [];
+      const malware = result.report.verdicts.filter((v) => v.status === "malware");
+      this.events.publish({
+        type: "security.lockfile-malware",
+        payload: {
+          ...(params.sessionId ? { sessionId: params.sessionId } : {}),
+          kind: params.kind,
+          source: params.source,
+          command: params.command,
+          cwd: params.cwd,
+          added: result.delta.added.length,
+          truncated: result.truncated,
+          message: result.report.message,
+          packages: malware.map((v) => `${v.package.ecosystem}:${v.package.name}@${v.package.version ?? "*"} (${v.package.launcher})`),
+        },
+        ts: Date.now(),
+      });
+      return [{
+        event: "PostCommand",
+        command: "<osv-lockfile-scan>",
+        stdout: "",
+        stderr:
+          `${result.report.message}\nThe install already ran: ${malware.length} package(s) newly locked by this command have malware advisories. ` +
+          "Remove them (and anything that depends on them) before running project code.",
+      }];
+    } catch (error) {
+      return [{
+        event: "PostCommand",
+        command: "<osv-lockfile-scan>",
+        stdout: "",
+        stderr: `lockfile malware scan failed: ${error instanceof Error ? error.message : String(error)}`,
+      }];
+    }
+  }
+
   async runPostCommandHooks(params: {
     sessionId?: string;
     cwd: string;
@@ -1235,8 +1319,9 @@ export class StandaloneOperatorRuntime {
     source: "cli" | "runtime" | "rpc";
     executionConfig: OperatorCliExecutionConfig;
   }): Promise<OperatorHookResult[]> {
+    const lockfileResults = await this.scanLockfilesAfterCommand(params);
     try {
-      return await runOperatorCommandHooks({
+      const hookResults = await runOperatorCommandHooks({
         config: params.executionConfig,
         event: "PostCommand",
         action: {
@@ -1248,8 +1333,9 @@ export class StandaloneOperatorRuntime {
           source: params.source,
         },
       });
+      return [...lockfileResults, ...hookResults];
     } catch (error) {
-      return [{
+      return [...lockfileResults, {
         event: "PostCommand",
         command: "<post-hook>",
         stdout: "",

@@ -91,11 +91,29 @@ unchecked items are queued. Keep this richer than you found it each run.
 - [ ] Persist `OsvOverrideLedger` next to `approvals.json` so overrides
       survive a runtime restart (TTL still enforced on load), and expose
       `security.osv.overrides.list/revoke` RPCs.
-- [ ] **Lockfile-diff malware scan** (new idea, run 74): after a `npm i`/`pip
-      install` runs, diff `package-lock.json`/`uv.lock` before vs after and
-      OSV-check every *transitive* package that appeared (POST
-      `/v1/querybatch`, ≤1000 per call). The pre-flight only sees the packages
-      that were typed, and most malware arrives as a dependency.
+- [x] **Lockfile-diff malware scan** (run 80) — `shared/lockfile-scan.ts`:
+      dependency-free parsers for package-lock v1/v2/v3 + npm-shrinkwrap,
+      pnpm-lock v5/v6/v9, yarn.lock classic/berry, uv.lock, poetry.lock and
+      pinned requirements.txt; `snapshotLockfiles` → `diffLockfiles` (newly
+      locked exact versions only) → `OsvMalwareChecker.checkPackagesBatched`
+      (`/v1/querybatch` ≤1000/chunk, per-package refine only on hits, so a
+      GHSA aliasing `MAL-*` is still caught; failed chunk → per-package
+      fallback). Runtime: `authorizeCommandExecution` baselines the cwd for
+      lockfile-mutating commands; `runPostCommandHooks` scans the delta and
+      reports malware as a `<osv-lockfile-scan>` PostCommand result plus a
+      `security.lockfile-malware` event.
+- [ ] **Lockfile scan follow-ups**: follow `cd dir && npm i` (baseline the
+      target dir, not just cwd); walk up to the workspace root for monorepo
+      lockfiles; `security.lockfile.scan { cwd, full }` RPC for an on-demand
+      full audit; optional `security.lockfileCheck: quarantine` mode that
+      `git checkout`s the lockfile + removes `node_modules/<pkg>` for a
+      malware hit (needs approval).
+- [ ] **Install-time sandbox** (new idea, run 80): run lockfile-mutating
+      commands with `--ignore-scripts` / `PIP_NO_BUILD_ISOLATION`-style
+      hardening first, OSV-scan the resulting lockfile delta, and only then
+      re-run lifecycle scripts for the clean set — so a malicious
+      `postinstall` never executes even once. The post-install scan alone
+      reports malware *after* its install script already ran.
 - [ ] Build a "capability inventory" generator: enumerate bee-agent's exported
       RPC/tool surface (`src/index.ts`) and diff it against `openclaw`,
       `hermes-agent`, `claw-code`, `claude-code` to make parity gaps explicit and

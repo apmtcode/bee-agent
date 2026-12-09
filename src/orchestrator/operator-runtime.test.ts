@@ -354,6 +354,51 @@ describe("StandaloneOperatorRuntime", () => {
     expect(again.allowed).toBe(true);
   });
 
+  it("diffs lockfiles across an install and reports newly locked malware (transitive deps) after the command", async () => {
+    const dir = await makeTempDir();
+    await fs.writeFile(path.join(dir, "requirements.txt"), "six==1.16.0\n");
+    const checked: string[][] = [];
+    const runtime = new StandaloneOperatorRuntime({
+      rootDir: dir,
+      malwareScanner: { checkShell: async () => ({ blocked: false, verdicts: [] }) },
+      lockfileScanner: {
+        checkPackagesBatched: async (refs) => {
+          checked.push(refs.map((r) => `${r.name}@${r.version}`));
+          const evil = refs.find((r) => r.name === "evil-dep");
+          return evil
+            ? { blocked: true, message: "BLOCKED: Package 'evil-dep@6.6.6' (PyPI) has known malware advisories: MAL-9.", verdicts: [{ status: "malware" as const, package: evil, advisories: [{ id: "MAL-9", malwareIds: ["MAL-9"] }], cached: false }] }
+            : { blocked: false, verdicts: [] };
+        },
+      },
+    });
+    const executionConfig = resolveOperatorCliExecutionConfig({});
+    const base = { sessionId: "sess-lock", cwd: dir, command: "pip install requests", kind: "background.start" as const, source: "cli" as const, executionConfig };
+    const auth = await runtime.authorizeCommandExecution(base);
+    expect(auth.allowed).toBe(true);
+    expect(runtime.lockfileGuard.hasBaseline(dir)).toBe(true);
+
+    // The "install" pins requests plus a malicious transitive dependency.
+    await fs.writeFile(path.join(dir, "requirements.txt"), "six==1.16.0\nrequests==2.32.3\nevil-dep==6.6.6\n");
+    const post = await runtime.runPostCommandHooks(base);
+    expect(checked).toEqual([["evil-dep@6.6.6", "requests@2.32.3"]]);
+    expect(post[0]).toMatchObject({ event: "PostCommand", command: "<osv-lockfile-scan>" });
+    expect(post[0]?.stderr).toContain("evil-dep");
+    expect(runtime.events.snapshot((e) => e.type === "security.lockfile-malware")[0]?.payload).toMatchObject({
+      sessionId: "sess-lock",
+      added: 2,
+      packages: ["PyPI:evil-dep@6.6.6 (lockfile:requirements.txt)"],
+    });
+    // Baseline consumed: a second post-hook run does not rescan.
+    expect(await runtime.runPostCommandHooks(base)).toEqual([]);
+    expect(checked).toHaveLength(1);
+
+    // Non-install commands and osvCheck=off take no baseline.
+    await runtime.authorizeCommandExecution({ ...base, command: "printf ok" });
+    expect(runtime.lockfileGuard.hasBaseline(dir)).toBe(false);
+    await runtime.authorizeCommandExecution({ ...base, executionConfig: resolveOperatorCliExecutionConfig({ security: { osvCheck: "off" } }) });
+    expect(runtime.lockfileGuard.hasBaseline(dir)).toBe(false);
+  });
+
   it("blocks known-malware package launches via the OSV pre-flight and publishes security.malware-blocked", async () => {
     const scanned: string[] = [];
     const runtime = new StandaloneOperatorRuntime({
