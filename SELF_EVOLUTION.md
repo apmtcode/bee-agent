@@ -6,6 +6,49 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-09 (run 83, local): gate strength in the promotion record — does the promoted model's safety gate actually work?
+
+**Audited:** the movement promotion path (`promotion.ts`) after run 81 added
+`movement.gate.strength`. That metric was only available on demand, so a
+retrain could silently replace a model whose confidence gate was `useful`
+(refusing rarely, and refusing the requests it would have got wrong) with one
+whose gate is `unsupported` (e.g. plain `regression`, no uncertainty). Nothing
+in the promotion record or `movement.models.get` showed it.
+
+**Changed (additive):**
+- `gate-strength.ts`: `PromotionGateSummary` / `PromotionGateLabelStats`,
+  `summarizeGateForPromotion(report, previousVerdict)` (no per-sample detail,
+  no per-stat messages, compact per-label stats, suggested thresholds with
+  projected verdict/refusal rate/lift), and `gateWeakened(prev, next)`: true
+  only when a `useful` gate becomes unsupported / silent / over-refusing /
+  uninformative (`insufficient-data` doesn't count).
+- `trainAndPromoteMovementModel({ gateStrength })`: cross-validates the winner
+  after fitting it. Per-label `mixture` winners are measured through a
+  synthetic `mixture` candidate built from the same assignment. Persists
+  `record.gate` with `previousVerdict` from the prior record. A measurement
+  error is stored as `gateError` and never blocks promotion.
+- `movement.train` measures by default (`gateStrength: false` skips). Summary
+  and `describeTraining` carry the gate line (`WARNING: confidence gate
+  unsupported replaces a useful gate …`). `movement.models.get` shows it.
+  Exported from `src/index.ts`.
+
+**Tests:** 4 new in `gate-strength.test.ts`: `gateWeakened` truth table;
+bootstrap promotion records a persisted `useful` gate (lift > 1.5, 28
+supported) and a plain-regression re-promotion with custom thresholds is
+flagged `weakened`; summary strips samples/messages; RPC defaults on, off
+switch works, and `models.get` returns the gate. `npm run build` ✅,
+`tsc -p tsconfig.src.json` ✅, `npm test` ✅ **1080/1080** (111 files). Full tsc
+still 71 errors, all pre-existing in test files.
+
+**New idea (ROADMAP):** *Live-vs-CV refusal drift*. Keep a rolling ledger of
+live replay/generate confidence refusals per model+label and binomial-test the
+live refusal rate against the promotion record's cross-validated
+`gate.perLabel[label].refusalRate`. A live rate well above CV means real
+requests have drifted outside the demonstrated distribution, so emit
+`movement.gate.drift` and auto-queue a coverage plan for that label.
+
+---
+
 ## 2026-12-09 (run 82, local): subprocess credential scrub — spawned tasks no longer inherit the agent's API keys
 
 **Audited:** hermes-agent `tools/environments/local.py`

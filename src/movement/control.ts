@@ -259,6 +259,9 @@ export type MovementTrainSummary = {
   quarantined?: Record<string, number>;
   /** Coverage-delta check vs the incumbent (`coverageCheck: true`). */
   coverage?: MovementPromotionRecord["coverage"];
+  /** Cross-validated confidence-gate strength of the winner (default on; `gateStrength: false` skips). */
+  gate?: MovementPromotionRecord["gate"];
+  gateError?: string;
   /** One-line, human-readable outcome for CLIs and chat channels. */
   message: string;
 };
@@ -823,6 +826,7 @@ export class MovementControlService {
         folds: optionalPositive(params, "folds"),
         minRelativeImprovement: optionalNumber(params, "minRelativeImprovement"),
         ...(coverageCheck ? { coverageCheck } : {}),
+        gateStrength: optionalBoolean(params, "gateStrength") !== false,
       });
     } catch (error) {
       if (error instanceof MovementConsentError) throw error;
@@ -862,6 +866,8 @@ export class MovementControlService {
       plausibilityLabels: profile.labels.map((l) => l.label),
       ...(record.quarantined ? { quarantined: record.quarantined } : {}),
       ...(record.coverage ? { coverage: record.coverage } : {}),
+      ...(record.gate ? { gate: record.gate } : {}),
+      ...(record.gateError ? { gateError: record.gateError } : {}),
       message: describeTraining(record),
     };
   }
@@ -1495,7 +1501,8 @@ export function describeTraining(record: MovementPromotionRecord): string {
   const held = record.quarantined ? Object.values(record.quarantined).reduce((n, c) => n + c, 0) : 0;
   const quarantined = held > 0 ? ` ${held} quarantined demonstration(s) excluded.` : "";
   const coverage = record.coverage ? ` ${record.coverage.message}.` : "";
-  return `${record.name}: ${record.winner.kind} selected (${record.reason}) on ${record.episodes} episodes / ${record.labels.length} labels${err}.${routes}${quarantined}${coverage}${warn}`;
+  const gate = record.gate ? ` ${record.gate.message}.` : "";
+  return `${record.name}: ${record.winner.kind} selected (${record.reason}) on ${record.episodes} episodes / ${record.labels.length} labels${err}.${routes}${quarantined}${coverage}${gate}${warn}`;
 }
 
 export function describeReplay(summary: MovementReplaySummary): string {

@@ -12,6 +12,7 @@ import {
   type CoverageDeltaVerdict,
   type MovementCoverageDelta,
 } from "./coverage-delta.js";
+import { measureGateStrength, summarizeGateForPromotion, type GateStrengthOptions, type PromotionGateSummary } from "./gate-strength.js";
 
 /**
  * Model promotion gate.
@@ -378,6 +379,15 @@ export type MovementPromotionRecord = {
     message: string;
     labels: Record<string, Omit<MovementCoverageDelta, "label">>;
   };
+  /**
+   * Cross-validated strength of the winner's replay confidence gate
+   * (`gateStrength` option): refusal rate, refused-vs-accepted error lift and
+   * verdict, overall and per label, plus `weakened` when this promotion
+   * replaced a `useful` gate. Absent when not requested.
+   */
+  gate?: PromotionGateSummary;
+  /** Why the gate measurement failed (promotion still succeeded). */
+  gateError?: string;
 };
 
 export type CoverageCheckOptions = {
@@ -412,6 +422,14 @@ export type TrainAndPromoteOptions = {
    * unless `acceptCoverageLoss` is set.
    */
   coverageCheck?: CoverageCheckOptions;
+  /**
+   * Cross-validate the winner's confidence gate (`measureGateStrength`) and
+   * record the summary as `record.gate`. `true` uses the default thresholds;
+   * an object passes gate thresholds / criteria through. Costs one extra
+   * k-fold pass of the winning kind; a failure is recorded as `gateError` and
+   * never blocks the promotion.
+   */
+  gateStrength?: boolean | GateStrengthOptions;
   now?: () => Date;
 };
 
@@ -443,6 +461,7 @@ export async function trainAndPromoteMovementModel(
   let decision: PromotionDecision;
   let model: SerializableMovementModel;
   let routes: Record<string, MovementPromotionRoute> | undefined;
+  let winnerCandidate: MovementCandidate | undefined;
   const scores = cv.scores.slice();
   if (strategy === "per-label") {
     const selection = selectPerLabelMovementModels(cv.scores, candidates, labels, {
@@ -464,10 +483,13 @@ export async function trainAndPromoteMovementModel(
       const chosen = candidates.find((c) => c.name === distinct[0])!;
       model = chosen.create();
       model.train(episodes);
+      winnerCandidate = chosen;
       decision = { winner: { name: chosen.name, kind: model.kind }, reason: "per-label" };
     } else {
       model = new MixtureMovementModel(selection.assignment, candidates);
       model.train(episodes);
+      const assignment = selection.assignment;
+      winnerCandidate = { name: "mixture", create: () => new MixtureMovementModel(assignment, candidates) };
       scores.push(selection.mixtureScore);
       decision = { winner: { name: "mixture", kind: "mixture" }, reason: "per-label" };
     }
@@ -479,10 +501,27 @@ export async function trainAndPromoteMovementModel(
     const chosen = candidates.find((c) => c.name === decision.winner.name)!;
     model = chosen.create();
     model.train(episodes);
+    winnerCandidate = chosen;
   }
   const coverage = options.coverageCheck ? await checkCoverageAgainstIncumbent(store, options.name, model, labels, options.coverageCheck) : undefined;
   const modelPath = await store.saveModel(options.name, model);
   const quarantined = await store.quarantineCounts(labels);
+  let gate: PromotionGateSummary | undefined;
+  let gateError: string | undefined;
+  if (options.gateStrength && winnerCandidate) {
+    try {
+      const gateOptions: GateStrengthOptions = {
+        ...(options.folds !== undefined ? { folds: options.folds } : {}),
+        ...(typeof options.gateStrength === "object" ? options.gateStrength : {}),
+      };
+      gate = summarizeGateForPromotion(
+        measureGateStrength(winnerCandidate, episodes, gateOptions),
+        previous?.gate?.overall.verdict,
+      );
+    } catch (error) {
+      gateError = error instanceof Error ? error.message : String(error);
+    }
+  }
 
   const winnerScore = scores.find((s) => s.name === decision.winner.name);
   const previousScore = previous?.scores.find((s) => s.name === previous.winner.name);
@@ -521,6 +560,8 @@ export async function trainAndPromoteMovementModel(
     regressed,
     ...(Object.keys(quarantined).length > 0 ? { quarantined } : {}),
     ...(coverage ? { coverage } : {}),
+    ...(gate ? { gate } : {}),
+    ...(gateError ? { gateError } : {}),
   };
   const recordPath = await store.savePromotionRecord(options.name, record);
   return { record, model, modelPath, recordPath };

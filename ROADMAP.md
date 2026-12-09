@@ -865,10 +865,28 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       record; `movement.replay` / `generate` / `coverage` then default to the
       record's thresholds instead of the global constants (explicit params
       still win). Per-label thresholds once labels have ≥ 20 demonstrations.
-- [ ] **Gate strength in the promotion record**: attach the winner's
-      `overall` gate stats on every promotion so `movement.models.get` shows
-      whether the promoted model's safety gate is actually informative, and
-      warn when a promotion replaces a `useful` gate with `unsupported`.
+- [x] **Gate strength in the promotion record** (run 83) —
+      `trainAndPromoteMovementModel({ gateStrength: true | GateStrengthOptions })`
+      cross-validates the winner (incl. per-label `mixture` winners via a
+      synthetic candidate) and persists `record.gate` (`PromotionGateSummary`:
+      thresholds, overall stats sans samples, per-label verdict/lift/refusal
+      rate, suggested thresholds + projected verdict, `previousVerdict`,
+      `weakened`). `gateWeakened(prev, next)` = previous `useful` → unsupported /
+      silent / over-refusing / uninformative; message carries a `WARNING`.
+      Measurement failure → `gateError`, never blocks promotion. RPC
+      `movement.train` measures by default (`gateStrength: false` skips);
+      `movement.models.get` shows it.
+- [ ] **Gate-loss promotion guard** (follow-up, run 83): `movement.train
+      { protectGate: true }` refuses (nothing persisted, like `coverageCheck`)
+      a promotion whose `gate.weakened` is true unless `acceptGateLoss`.
+- [ ] **Live-vs-CV refusal drift** (new idea, run 83): count live
+      `movement.replay` / `generate` confidence refusals per model+label in a
+      small rolling ledger and compare the live refusal rate against the
+      promotion record's cross-validated `gate.perLabel[label].refusalRate`
+      (binomial test). A live rate far above CV means requests have drifted
+      out of the demonstrated distribution → publish
+      `movement.gate.drift { label, liveRate, cvRate }` and auto-queue a
+      `movement.plan { coverage: true }` for that label.
 - [ ] GRU/sequence model over raw event streams (MLX export via
       `src/training`) for labels whose timing, not just path, is non-linear.
 - [ ] **Per-sample uncertainty**: keep the ridge residual covariance per head

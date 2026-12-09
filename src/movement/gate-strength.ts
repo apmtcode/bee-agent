@@ -350,3 +350,83 @@ export function describeGateStrength(report: GateStrengthReport): string {
   }
   return lines.join("\n");
 }
+
+/**
+ * Compact gate-strength summary persisted in a promotion record
+ * (`MovementPromotionRecord.gate`), so `movement.models.get` shows whether the
+ * promoted model's safety gate is actually informative.
+ */
+export type PromotionGateLabelStats = Pick<GateStrengthStats, "supported" | "refused" | "refusalRate" | "lift" | "verdict">;
+
+export type PromotionGateSummary = {
+  candidate: string;
+  kind: string;
+  folds: number;
+  thresholds: GateThresholds;
+  overall: Omit<GateStrengthStats, "message">;
+  perLabel: Record<string, PromotionGateLabelStats>;
+  suggested?: { thresholds: GateThresholds; verdict: GateStrengthVerdict; refusalRate: number; lift?: number };
+  /** Overall verdict of the previous promotion record's gate, when it recorded one. */
+  previousVerdict?: GateStrengthVerdict;
+  /** The previous gate was `useful` and this one is measurably not (see `gateWeakened`). */
+  weakened: boolean;
+  message: string;
+};
+
+/** Verdicts that mean "the gate no longer protects replay" when they replace a `useful` gate. */
+const WEAK_VERDICTS: ReadonlySet<GateStrengthVerdict> = new Set(["unsupported", "silent", "over-refusing", "uninformative"]);
+
+/**
+ * True when a promotion replaces a `useful` gate with one that is unsupported,
+ * silent, over-refusing or uninformative. `insufficient-data` is not counted:
+ * it says nothing about the new gate.
+ */
+export function gateWeakened(previous: GateStrengthVerdict | undefined, next: GateStrengthVerdict): boolean {
+  return previous === "useful" && WEAK_VERDICTS.has(next);
+}
+
+export function summarizeGateForPromotion(
+  report: GateStrengthReport,
+  previousVerdict?: GateStrengthVerdict,
+): PromotionGateSummary {
+  const { message: _overallMessage, ...overall } = report.overall;
+  const perLabel: Record<string, PromotionGateLabelStats> = {};
+  for (const [label, stats] of Object.entries(report.perLabel)) {
+    perLabel[label] = {
+      supported: stats.supported,
+      refused: stats.refused,
+      refusalRate: stats.refusalRate,
+      ...(stats.lift !== undefined ? { lift: stats.lift } : {}),
+      verdict: stats.verdict,
+    };
+  }
+  const weakened = gateWeakened(previousVerdict, report.overall.verdict);
+  const s = report.suggested;
+  const base = `confidence gate ${report.overall.verdict}`;
+  const message = weakened
+    ? `WARNING: ${base} replaces a useful gate (${report.overall.message})`
+    : report.overall.verdict === "useful"
+      ? `${base} (${report.overall.message})`
+      : `${base}`;
+  return {
+    candidate: report.candidate,
+    kind: report.kind,
+    folds: report.folds,
+    thresholds: report.thresholds,
+    overall,
+    perLabel,
+    ...(s
+      ? {
+          suggested: {
+            thresholds: s.thresholds,
+            verdict: s.projected.verdict,
+            refusalRate: s.projected.refusalRate,
+            ...(s.projected.lift !== undefined ? { lift: s.projected.lift } : {}),
+          },
+        }
+      : {}),
+    ...(previousVerdict ? { previousVerdict } : {}),
+    weakened,
+    message,
+  };
+}

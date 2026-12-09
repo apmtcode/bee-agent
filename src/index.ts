@@ -1418,9 +1418,11 @@ export {
   DEFAULT_GATE_TARGET_REFUSAL_RATE,
   describeGateStrength,
   gateRefusalReasons,
+  gateWeakened,
   measureGateStrength,
   resolveGateThresholds,
   suggestGateThresholds,
+  summarizeGateForPromotion,
   summarizeGateSamples,
 } from "./movement/gate-strength.js";
 export type {
@@ -1432,6 +1434,8 @@ export type {
   GateStrengthVerdict,
   GateThresholdSuggestion,
   GateThresholds,
+  PromotionGateLabelStats,
+  PromotionGateSummary,
 } from "./movement/gate-strength.js";
 export type {
   LearningCurveAnalysis,

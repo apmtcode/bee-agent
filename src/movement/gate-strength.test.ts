@@ -5,18 +5,20 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { defaultCapturePolicy } from "../capture/trajectory.js";
 import { OperatorControlPlaneServer } from "../control-plane/server.js";
 import { StandaloneOperatorRuntime } from "../orchestrator/operator-runtime.js";
-import { MovementControlService, type MovementGateStrengthSummary } from "./control.js";
+import { MovementControlService, type MovementGateStrengthSummary, type MovementTrainSummary } from "./control.js";
 import type { MovementEpisode } from "./events.js";
 import {
   describeGateStrength,
   gateRefusalReasons,
+  gateWeakened,
   measureGateStrength,
   resolveGateThresholds,
   suggestGateThresholds,
+  summarizeGateForPromotion,
   summarizeGateSamples,
   type GateHeldOutSample,
 } from "./gate-strength.js";
-import { MOVEMENT_CANDIDATE_REGISTRY } from "./promotion.js";
+import { MOVEMENT_CANDIDATE_REGISTRY, trainAndPromoteMovementModel, type MovementPromotionRecord } from "./promotion.js";
 import { MovementRecordingManager } from "./recording-session.js";
 import { SimulatedInputEventSource, recordEpisode, synthesizeDrag } from "./source.js";
 import { FileMovementDatasetStore } from "./store.js";
@@ -203,5 +205,109 @@ describe("movement.gate.strength RPC", () => {
       ok: false,
       error: { code: "NOT_FOUND" },
     });
+  });
+});
+
+describe("gate strength in the promotion record", () => {
+  let root: string;
+  let store: FileMovementDatasetStore;
+
+  beforeEach(async () => {
+    root = await fs.promises.mkdtemp(path.join(os.tmpdir(), "movement-gate-promo-"));
+    const runtime = new StandaloneOperatorRuntime({ rootDir: path.join(root, "operator") });
+    store = new FileMovementDatasetStore({
+      rootDir: path.join(root, "movement"),
+      consent: runtime.captureConsents,
+      policy: () => ({ ...defaultCapturePolicy(), allowTrainingExport: true }),
+    });
+    await runtime.createCaptureConsent({ tier: "app", purpose: "learn" });
+    await store.append(await gridWithOutliers());
+  });
+
+  afterEach(async () => {
+    await fs.promises.rm(root, { recursive: true, force: true });
+  });
+
+  it("gateWeakened only fires when a useful gate is replaced by a measurably weak one", () => {
+    expect(gateWeakened("useful", "unsupported")).toBe(true);
+    expect(gateWeakened("useful", "uninformative")).toBe(true);
+    expect(gateWeakened("useful", "silent")).toBe(true);
+    expect(gateWeakened("useful", "over-refusing")).toBe(true);
+    expect(gateWeakened("useful", "insufficient-data")).toBe(false);
+    expect(gateWeakened("useful", "useful")).toBe(false);
+    expect(gateWeakened("uninformative", "unsupported")).toBe(false);
+    expect(gateWeakened(undefined, "unsupported")).toBe(false);
+  });
+
+  it("records the winner's gate, persists it, and flags a promotion that weakens a useful gate", async () => {
+    const bootstrap = MOVEMENT_CANDIDATE_REGISTRY["regression-bootstrap"]!;
+    const plain = MOVEMENT_CANDIDATE_REGISTRY["regression"]!;
+
+    const none = await trainAndPromoteMovementModel(store, { name: "nogate", candidates: [bootstrap], now: fixedNow });
+    expect(none.record.gate).toBeUndefined();
+
+    const first = await trainAndPromoteMovementModel(store, { name: "drags", candidates: [bootstrap], gateStrength: true, now: fixedNow });
+    const gate = first.record.gate!;
+    expect(gate).toMatchObject({ candidate: "regression-bootstrap", weakened: false, overall: { verdict: "useful" } });
+    expect(gate.previousVerdict).toBeUndefined();
+    expect(gate.overall.lift).toBeGreaterThan(1.5);
+    expect(gate.perLabel.drag).toMatchObject({ verdict: "useful", supported: 28 });
+    expect(gate.suggested?.thresholds.maxNovelty).toBeGreaterThan(0);
+    expect(gate.message).toMatch(/^confidence gate useful \(/);
+    expect(JSON.stringify(first.record)).not.toMatch(/"samples"/);
+    const persisted = await store.loadPromotionRecord<MovementPromotionRecord>("drags");
+    expect(persisted?.gate?.overall.verdict).toBe("useful");
+
+    const second = await trainAndPromoteMovementModel(store, {
+      name: "drags",
+      candidates: [plain],
+      gateStrength: { maxNovelty: 5 },
+      now: fixedNow,
+    });
+    expect(second.record.gate).toMatchObject({
+      candidate: "regression",
+      previousVerdict: "useful",
+      weakened: true,
+      thresholds: { maxNovelty: 5 },
+      overall: { verdict: "unsupported" },
+    });
+    expect(second.record.gate!.message).toMatch(/^WARNING: confidence gate unsupported replaces a useful gate/);
+  });
+
+  it("summarizeGateForPromotion drops per-sample detail and per-stat messages", () => {
+    const report = {
+      candidate: "c",
+      kind: "k",
+      folds: 3,
+      thresholds: resolveGateThresholds(),
+      overall: summarizeGateSamples([], resolveGateThresholds()),
+      perLabel: {},
+      samples: [sample({})],
+      message: "",
+    };
+    const summary = summarizeGateForPromotion(report, "useful");
+    expect(summary).toMatchObject({ previousVerdict: "useful", weakened: true, overall: { verdict: "unsupported" } });
+    expect("message" in summary.overall).toBe(false);
+    expect("samples" in summary).toBe(false);
+  });
+
+  it("movement.train measures the gate by default and skips it with gateStrength: false", async () => {
+    const runtime = new StandaloneOperatorRuntime({ rootDir: path.join(root, "operator2") });
+    const movement = new MovementControlService({ store, manager: new MovementRecordingManager({ store }), sources: {} });
+    const server = new OperatorControlPlaneServer({ runtime, movement });
+    const res = await server.handle({ method: "movement.train", params: { name: "drags", candidates: ["regression-bootstrap"] } });
+    expect(res.ok ? "" : res.error.message).toBe("");
+    if (!res.ok) return;
+    const summary = res.result as MovementTrainSummary;
+    expect(summary.gate?.overall.verdict).toBe("useful");
+    expect(summary.message).toMatch(/confidence gate useful/);
+    const got = await server.handle({ method: "movement.models.get", params: { name: "drags" } });
+    expect(got).toMatchObject({ ok: true, result: { gate: { overall: { verdict: "useful" } } } });
+
+    const off = await server.handle({
+      method: "movement.train",
+      params: { name: "drags2", candidates: ["regression-bootstrap"], gateStrength: false },
+    });
+    expect(off.ok && (off.result as MovementTrainSummary).gate).toBeUndefined();
   });
 });
