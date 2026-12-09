@@ -6,6 +6,51 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-09 (run 81, local): gate-strength metric — is the replay confidence gate refusing the right requests?
+
+**Audited:** the movement confidence gate (`confidence.ts`) after run 79 gave
+the default `regression` kind bootstrap uncertainty. The gate's three
+thresholds (`maxSpreadRatio` 1.25, `maxExtrapolation` 1σ, `maxNovelty` 3×)
+are hand-picked constants; nothing measured whether refused requests are
+actually the ones the model gets wrong, or how often it refuses good ones.
+
+**Changed (additive, read-only):**
+- `src/movement/gate-strength.ts`: `measureGateStrength(candidate, episodes,
+  options)` — label-stratified k-fold CV (shared `assignMovementFolds`); per
+  held-out demonstration: path error (`evaluateMovementModel`) + raw
+  uncertainty (`movementUncertainty`) + refusal reasons at the configured
+  thresholds. `summarizeGateSamples` → evaluated / supported / refused /
+  `refusalRate` / accepted vs refused mean normalized error / `lift` /
+  reason counts / verdict (`useful`, `silent`, `over-refusing`,
+  `uninformative`, `unsupported`, `insufficient-data`), overall and per
+  label. `suggestGateThresholds` → per-metric (1 − target/3) held-out
+  quantiles (non-positive → keep current) with projected stats on the same
+  samples. `describeGateStrength` one-paragraph summary.
+- RPC `movement.gate.strength` (`MovementControlService`, typed in the
+  control-plane result map, exported from `src/index.ts`): candidate defaults
+  to the promoted `model`'s winner, else `regression-bootstrap`; per-sample
+  detail only with `samples: true`; validates folds / rates / candidate.
+
+**Finding on a 28-drag fixture (grid + 3 off-distribution outliers):** plain
+`regression` → `unsupported`; `regression-bootstrap` → `useful`, refuses 7%
+of held-out requests and those are **5.7× worse** than accepted ones; the
+suggested thresholds project 10× lift — so the constants are reasonable but
+data-tunable.
+
+**Tests:** new `gate-strength.test.ts` (7): refusal classification parity,
+every verdict, quantile suggestions + projection, real-candidate CV
+(unsupported vs useful, determinism, strict → over-refusing, label filter,
+tiny dataset), RPC defaults / samples flag / validation / NOT_FOUND.
+`npm run build` ✅, `npm test` ✅ **1067/1067** (110 files),
+`tsc -p tsconfig.src.json` ✅ clean (full tsc: 71 pre-existing test-file errors, none new).
+
+**New idea (ROADMAP):** *Gate auto-tune at promotion* — `movement.train {
+tuneGate: true }` persists the suggested thresholds in the promotion record
+when they project a `useful` verdict with better lift, and replay/generate/
+coverage default to them instead of global constants.
+
+---
+
 ## 2026-12-09 (run 80, local): lockfile-diff OSV malware scan — catch transitive-dependency malware
 
 **Audited:** the OSV pre-flight (run 74 port of hermes-agent

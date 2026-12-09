@@ -67,6 +67,7 @@ import {
 } from "./plan-history.js";
 import { planDemonstrations, quotaForBaseLabel, type DemonstrationPlan, type PreviousLabelPlan } from "./plan.js";
 import { analyzeLearningCurve, type LearningCurveAnalysis, type LearningCurveOptions } from "./learning-curve.js";
+import { measureGateStrength, type GateStrengthOptions, type GateStrengthReport } from "./gate-strength.js";
 import {
   MovementConsentError,
   type FileMovementDatasetStore,
@@ -283,11 +284,20 @@ export const MOVEMENT_CONTROL_METHODS = [
   "movement.plan.history",
   "movement.learningCurve",
   "movement.coverage",
+  "movement.gate.strength",
   "movement.quarantine.list",
   "movement.quarantine.restore",
   "movement.audit.verify",
   "movement.audit.tail",
 ] as const;
+
+/** `movement.gate.strength`: cross-validated usefulness of the replay confidence gate. */
+export type MovementGateStrengthSummary = Omit<GateStrengthReport, "samples"> & {
+  /** Promotion record whose winner chose the candidate, if any. */
+  modelName?: string;
+  /** Per held-out request detail; only with `samples: true`. */
+  samples?: GateStrengthReport["samples"];
+};
 
 export type MovementLearningCurveSummary = {
   /** Promotion record whose per-label winners chose the candidates, if any. */
@@ -448,6 +458,8 @@ export class MovementControlService {
         return await this.learningCurves(params);
       case "movement.coverage":
         return await this.coverage(params);
+      case "movement.gate.strength":
+        return await this.gateStrength(params);
       case "movement.audit.verify":
         return await this.verifyAudit();
       case "movement.audit.tail":
@@ -859,6 +871,52 @@ export class MovementControlService {
    * label of a saved model: which drags will be refused, grouped into ranked
    * gaps with targeted demonstration requests. Read-only.
    */
+  /**
+   * `movement.gate.strength { candidate?, model?, labels?, folds?, maxSpreadRatio?, maxExtrapolation?,
+   * maxNovelty?, targetRefusalRate?, maxRefusalRate?, minLift?, samples? }`: cross-validate how often
+   * the confidence gate refuses held-out demonstrations and whether the refused ones really have higher
+   * error, plus data-driven threshold suggestions. The candidate defaults to `model`'s winner, else
+   * `regression-bootstrap` (the cheapest gated kind). Read-only.
+   */
+  private async gateStrength(params: Params): Promise<MovementGateStrengthSummary> {
+    let record: MovementPromotionRecord | undefined;
+    const modelName = optionalString(params, "model");
+    if (modelName !== undefined) {
+      const name = validModelName(this.store, modelName);
+      record = await this.store.loadPromotionRecord<MovementPromotionRecord>(name);
+      if (!record) throw new MovementControlError("NOT_FOUND", `no promoted movement model: ${name}`);
+    }
+    const candidateName = optionalString(params, "candidate") ?? record?.winner.name ?? "regression-bootstrap";
+    let candidate: MovementCandidate;
+    try {
+      candidate = resolveMovementCandidates([candidateName])[0]!;
+    } catch (error) {
+      throw new MovementControlError("INVALID_REQUEST", (error as Error).message);
+    }
+    const folds = optionalPositive(params, "folds");
+    if (folds !== undefined && (!Number.isInteger(folds) || folds < 2)) {
+      throw new MovementControlError("INVALID_REQUEST", "folds must be an integer ≥ 2");
+    }
+    const options: GateStrengthOptions = { ...(folds !== undefined ? { folds } : {}) };
+    for (const key of ["maxSpreadRatio", "maxExtrapolation", "maxNovelty", "minLift"] as const) {
+      const value = optionalPositive(params, key);
+      if (value !== undefined) options[key] = value;
+    }
+    for (const key of ["targetRefusalRate", "maxRefusalRate"] as const) {
+      const value = optionalPositive(params, key);
+      if (value !== undefined && value >= 1) throw new MovementControlError("INVALID_REQUEST", `${key} must be in (0, 1)`);
+      if (value !== undefined) options[key] = value;
+    }
+    const labels = optionalStringArray(params, "labels");
+    const episodes = await this.store.loadTrainingEpisodes(labels);
+    const { samples, ...report } = measureGateStrength(candidate, episodes, options);
+    return {
+      ...(record ? { modelName: record.name } : {}),
+      ...report,
+      ...(optionalBoolean(params, "samples") === true ? { samples } : {}),
+    };
+  }
+
   private async coverage(params: Params): Promise<MovementCoverageSummary> {
     const name = validModelName(this.store, requiredString(params, "model"));
     const label = requiredString(params, "label");

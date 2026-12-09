@@ -834,12 +834,27 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       a run confirms CV timing parity (it should be ~K× a 6×6 solve) — then
       every promoted default model is gated and `coverageCheck` stops seeing
       `unverifiable` cells for ridge incumbents.
-- [ ] **Gate-strength metric** (new idea, run 79): for each gated label,
-      record the fraction of a held-out CV fold the confidence gate would
-      *refuse* and the mean error of refused vs accepted held-out requests.
-      A useful gate refuses rarely and the refused requests have much higher
-      error; surface it in the promotion record so `maxSpreadRatio` /
-      `maxNovelty` can be tuned from data instead of constants.
+- [x] **Gate-strength metric** (run 81, `movement/gate-strength.ts`):
+      `measureGateStrength(candidate, episodes)` k-fold CVs the candidate and,
+      per held-out demonstration, records path error + whether the gate would
+      refuse (spread / extrapolation / novelty). Overall + per-label
+      `refusalRate`, `lift` (refused ÷ accepted mean normalized error) and a
+      verdict (`useful` / `silent` / `over-refusing` / `uninformative` /
+      `unsupported` / `insufficient-data`); `suggested` thresholds = per-metric
+      held-out quantiles aimed at `targetRefusalRate` (default 10%) with their
+      projected stats. RPC `movement.gate.strength { candidate?, model?,
+      labels?, folds?, thresholds…, targetRefusalRate?, samples? }`.
+- [ ] **Gate auto-tune at promotion** (new idea, run 81): `movement.train {
+      tuneGate: true }` runs `measureGateStrength` on the winner and, only when
+      the projected verdict is `useful` and its lift ≥ the constants' lift,
+      persists `gate: { thresholds, lift, refusalRate }` in the promotion
+      record; `movement.replay` / `generate` / `coverage` then default to the
+      record's thresholds instead of the global constants (explicit params
+      still win). Per-label thresholds once labels have ≥ 20 demonstrations.
+- [ ] **Gate strength in the promotion record**: attach the winner's
+      `overall` gate stats on every promotion so `movement.models.get` shows
+      whether the promoted model's safety gate is actually informative, and
+      warn when a promotion replaces a `useful` gate with `unsupported`.
 - [ ] GRU/sequence model over raw event streams (MLX export via
       `src/training`) for labels whose timing, not just path, is non-linear.
 - [ ] **Per-sample uncertainty**: keep the ridge residual covariance per head

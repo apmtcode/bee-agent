@@ -29,6 +29,7 @@ import {
   MovementControlError,
   type MovementAuditTailSummary,
   type MovementLearningCurveSummary,
+  type MovementGateStrengthSummary,
   type MovementCompareSummary,
   type MovementCoverageSummary,
   type MovementRecordingStopSummary,
@@ -123,6 +124,7 @@ export interface ControlPlaneResultMap {
   "movement.plan.history": PlanHistorySummary;
   "movement.learningCurve": MovementLearningCurveSummary;
   "movement.coverage": MovementCoverageSummary;
+  "movement.gate.strength": MovementGateStrengthSummary;
   "movement.quarantine.list": MovementQuarantineListResult;
   "movement.quarantine.restore": MovementQuarantineRestoreSummary;
   "movement.audit.verify": AuditTrailVerification;

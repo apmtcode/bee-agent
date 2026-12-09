@@ -1397,6 +1397,7 @@ export type {
   MovementReplayAudit,
   MovementAuditTailSummary,
   MovementLearningCurveSummary,
+  MovementGateStrengthSummary,
   MovementCoverageSummary,
   MovementTrainSummary,
 } from "./movement/control.js";
@@ -1410,6 +1411,28 @@ export {
   measureLearningCurve,
   predictPowerLaw,
 } from "./movement/learning-curve.js";
+export {
+  DEFAULT_GATE_MAX_REFUSAL_RATE,
+  DEFAULT_GATE_MIN_LIFT,
+  DEFAULT_GATE_MIN_SAMPLES,
+  DEFAULT_GATE_TARGET_REFUSAL_RATE,
+  describeGateStrength,
+  gateRefusalReasons,
+  measureGateStrength,
+  resolveGateThresholds,
+  suggestGateThresholds,
+  summarizeGateSamples,
+} from "./movement/gate-strength.js";
+export type {
+  GateHeldOutSample,
+  GateRefusalReason,
+  GateStrengthOptions,
+  GateStrengthReport,
+  GateStrengthStats,
+  GateStrengthVerdict,
+  GateThresholdSuggestion,
+  GateThresholds,
+} from "./movement/gate-strength.js";
 export type {
   LearningCurveAnalysis,
   LearningCurveOptions,
