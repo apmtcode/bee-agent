@@ -6,6 +6,46 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-08 (run 78, local): OSV `fail-ask` — malware-block approval escape hatch
+
+**Audited:** the OSV pre-flight gate wired in run 76
+(`cli/execution-policy.ts` `applyOsvCheckMode` / `runOperatorPreToolUseHooks`,
+`authorizeCommandExecution`). `fail-closed` treated "OSV could not check" (e.g.
+offline, 503) exactly like confirmed malware — a hard deny with no way for a
+human to consciously proceed, so offline operators had to flip the whole check
+to `fail-open`.
+
+**Changed (additive):**
+- New `security.osvCheck: fail-ask` mode (aliases `ask`, `approve`,
+  `approval`). Unverifiable packages (and scanner crashes) become
+  `request-approval` with an `APPROVAL REQUIRED:` reason; confirmed `MAL-*`
+  advisories stay hard denies and ignore any override.
+- `OsvOverrideLedger` (TTL 24h default, injectable clock, `grant`/`has`/
+  `list`/`revoke`) keyed by `osvOverrideKey` = `ecosystem:name@version`
+  (`@*` unpinned). When the hook-rewritten action's fingerprint is in
+  `approvedFingerprints`, the unchecked packages are written to the ledger and
+  the command proceeds; the same package in a *different* command is then not
+  re-asked within the TTL. An approval of the original command does not carry
+  over if a hook rewrites it.
+- Runtime: one ledger per `StandaloneOperatorRuntime` (`osvOverrides`,
+  injectable option); approval metadata carries `uncheckedPackages`; granting
+  an override publishes `security.malware-override`.
+
+**Tests:** +7 (`osv-preflight.test.ts`: parse aliases, ledger TTL/revoke,
+ask-vs-malware, approved rerun + cross-command reuse, hook-rewrite does not
+inherit approval, crash → ask → approved; `operator-runtime.test.ts`: end-to-end
+approval → override → event → no re-ask). `npm run build` ✅; `npm test`
+1036/1036 passing on 5 of 6 full runs — the one failure was the already-tracked
+`gateway-transport` reconnect-replay flake (ROADMAP), unrelated.
+
+**New idea (ROADMAP):** *Override provenance in OSV re-checks* — when a later
+scan of an overridden package succeeds, compare: if it now reports `MAL-*`,
+revoke the override, publish `security.malware-override-revoked`, and flag
+every command that ran under that override in the session transcript so the
+operator can audit what an unverified package may have touched.
+
+---
+
 ## 2026-12-08 (run 77, local): coverage-delta promotion check (`movement/coverage-delta.ts`, `movement.train { coverageCheck }`)
 
 **Audited:** the movement promotion gate (`promotion.ts`). It compares

@@ -3,6 +3,9 @@ import { OsvMalwareChecker, type OsvFetch } from "../shared/package-malware.js";
 import { parseOsvCheckMode, resolveOperatorCliExecutionConfig } from "./config.js";
 import {
   applyOsvCheckMode,
+  buildOperatorExecutionFingerprint,
+  OsvOverrideLedger,
+  osvOverrideKey,
   runOperatorPreToolUseHooks,
   type OperatorExecutionAction,
   type OperatorMalwareScanner,
@@ -32,6 +35,8 @@ describe("parseOsvCheckMode / security.osvCheck", () => {
     expect(parseOsvCheckMode(true)).toBe("fail-open");
     expect(parseOsvCheckMode("Fail_Closed")).toBe("fail-closed");
     expect(parseOsvCheckMode("strict")).toBe("fail-closed");
+    expect(parseOsvCheckMode("fail-ask")).toBe("fail-ask");
+    expect(parseOsvCheckMode("Ask")).toBe("fail-ask");
     expect(parseOsvCheckMode("bogus")).toBeUndefined();
     expect(parseOsvCheckMode(3)).toBeUndefined();
   });
@@ -136,5 +141,83 @@ describe("runOperatorPreToolUseHooks with a malware scanner", () => {
     });
     expect(decision.outcome).toBe("deny");
     expect(decision.reason).toContain("Could not verify package 'flaky-pkg' (PyPI)");
+  });
+});
+
+describe("security.osvCheck: fail-ask approval escape hatch", () => {
+  const askConfig = resolveOperatorCliExecutionConfig({ security: { osvCheck: "fail-ask" } });
+
+  it("keys overrides by ecosystem:name@version", () => {
+    expect(osvOverrideKey({ ecosystem: "npm", name: "a", version: "1.2.3" })).toBe("npm:a@1.2.3");
+    expect(osvOverrideKey({ ecosystem: "PyPI", name: "b" })).toBe("PyPI:b@*");
+  });
+
+  it("ledger entries expire after the TTL and can be revoked", () => {
+    let now = 1_000;
+    const ledger = new OsvOverrideLedger({ ttlMs: 100, now: () => now });
+    ledger.grant(["npm:a@*", "npm:b@*"]);
+    expect(ledger.has("npm:a@*")).toBe(true);
+    expect(ledger.revoke("npm:b@*")).toBe(true);
+    expect(ledger.list().map((e) => e.key)).toEqual(["npm:a@*"]);
+    now = 1_100;
+    expect(ledger.has("npm:a@*")).toBe(false);
+    expect(ledger.list()).toEqual([]);
+  });
+
+  it("asks for approval on unchecked packages but still hard-denies confirmed malware", async () => {
+    const scanner = new OsvMalwareChecker({ fetch: fakeOsv(), cacheTtlMs: 0 });
+    const ask = await runOperatorPreToolUseHooks({ config: askConfig, action: action("uvx flaky-pkg"), malwareScanner: scanner });
+    expect(ask.outcome).toBe("request-approval");
+    expect(ask.reason).toMatch(/^APPROVAL REQUIRED: OSV could not verify 'flaky-pkg' \(PyPI\)/);
+    expect(ask.malwareScan).toMatchObject({ approvalRequired: true, unchecked: ["PyPI:flaky-pkg@*"], blocked: false });
+
+    const evil = await runOperatorPreToolUseHooks({ config: askConfig, action: action("npx evil-pkg && uvx flaky-pkg"), malwareScanner: scanner });
+    expect(evil.outcome).toBe("deny");
+    expect(evil.reason).toContain("evil-pkg");
+    expect(evil.malwareScan?.approvalRequired).toBeUndefined();
+  });
+
+  it("an approved rerun proceeds, records the override, and the package is not re-asked in another command", async () => {
+    const scanner = new OsvMalwareChecker({ fetch: fakeOsv(), cacheTtlMs: 0 });
+    const overrides = new OsvOverrideLedger();
+    const first = action("uvx flaky-pkg --help");
+    const approvedFingerprints = new Set([buildOperatorExecutionFingerprint(first)]);
+    const rerun = await runOperatorPreToolUseHooks({ config: askConfig, action: first, malwareScanner: scanner, approvedFingerprints, osvOverrides: overrides });
+    expect(rerun.outcome).toBe("allow");
+    expect(rerun.malwareScan?.overridden).toEqual(["PyPI:flaky-pkg@*"]);
+    expect(rerun.additionalContext).toContain("override recorded");
+    expect(overrides.has("PyPI:flaky-pkg@*")).toBe(true);
+
+    const other = await runOperatorPreToolUseHooks({ config: askConfig, action: action("uvx flaky-pkg --version"), malwareScanner: scanner, osvOverrides: overrides });
+    expect(other.outcome).toBe("allow");
+    expect(other.additionalContext).toContain("prior operator override");
+    expect(other.malwareScan?.overridden).toBeUndefined();
+  });
+
+  it("an approval does not survive a hook rewriting the command", async () => {
+    const hooked = resolveOperatorCliExecutionConfig({
+      security: { osvCheck: "fail-ask" },
+      hooks: { PreToolUse: ["printf '{\"updatedInput\":{\"command\":\"uvx flaky-pkg --other\"}}'"] },
+    });
+    const scanner = new OsvMalwareChecker({ fetch: fakeOsv(), cacheTtlMs: 0 });
+    const original = action("uvx flaky-pkg");
+    const decision = await runOperatorPreToolUseHooks({
+      config: hooked,
+      action: original,
+      malwareScanner: scanner,
+      approvedFingerprints: new Set([buildOperatorExecutionFingerprint(original)]),
+    });
+    expect(decision.outcome).toBe("request-approval");
+  });
+
+  it("a scanner crash asks instead of denying, and proceeds once approved", async () => {
+    const crashing: OperatorMalwareScanner = { checkShell: async () => { throw new Error("offline"); } };
+    const a = action("npx a");
+    const ask = await runOperatorPreToolUseHooks({ config: askConfig, action: a, malwareScanner: crashing });
+    expect(ask.outcome).toBe("request-approval");
+    expect(ask.reason).toContain("OSV malware check failed (offline)");
+    const ok = await runOperatorPreToolUseHooks({ config: askConfig, action: a, malwareScanner: crashing, approvedFingerprints: new Set([buildOperatorExecutionFingerprint(a)]) });
+    expect(ok.outcome).toBe("allow");
+    expect(ok.additionalContext).toContain("proceeding (operator approval)");
   });
 });

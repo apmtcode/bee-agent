@@ -327,6 +327,33 @@ describe("StandaloneOperatorRuntime", () => {
     });
   });
 
+  it("fail-ask turns an unverifiable package into an approval, then records the override on the approved rerun", async () => {
+    const pkg = { ecosystem: "npm" as const, name: "offline-pkg", kind: "run" as const, launcher: "npx", context: "top" as const };
+    const runtime = new StandaloneOperatorRuntime({
+      rootDir: await makeTempDir(),
+      malwareScanner: { checkShell: async () => ({ blocked: false, verdicts: [{ status: "unknown" as const, package: pkg, error: "OSV unreachable" }] }) },
+    });
+    const executionConfig = resolveOperatorCliExecutionConfig({ security: { osvCheck: "fail-ask" } });
+    const base = { sessionId: "sess-ask", cwd: runtime.rootDir, command: "npx offline-pkg", kind: "background.start" as const, source: "cli" as const, executionConfig };
+    const first = await runtime.authorizeCommandExecution(base);
+    expect(first.allowed).toBe(false);
+    expect(first.pendingApprovalId).toBeDefined();
+    const pending = runtime.approvals.list().find((a) => a.id === first.pendingApprovalId);
+    expect(pending?.metadata).toMatchObject({ uncheckedPackages: ["npm:offline-pkg@*"] });
+
+    const fingerprint = String((pending?.metadata as Record<string, unknown>).fingerprint);
+    const rerun = await runtime.authorizeCommandExecution({ ...base, approvedFingerprints: new Set([fingerprint]) });
+    expect(rerun.allowed).toBe(true);
+    expect(runtime.osvOverrides.has("npm:offline-pkg@*")).toBe(true);
+    expect(runtime.events.snapshot((e) => e.type === "security.malware-override")[0]?.payload).toMatchObject({
+      sessionId: "sess-ask",
+      packages: ["npm:offline-pkg@*"],
+    });
+
+    const again = await runtime.authorizeCommandExecution({ ...base, command: "npx offline-pkg --version" });
+    expect(again.allowed).toBe(true);
+  });
+
   it("blocks known-malware package launches via the OSV pre-flight and publishes security.malware-blocked", async () => {
     const scanned: string[] = [];
     const runtime = new StandaloneOperatorRuntime({

@@ -12,6 +12,7 @@ import {
   type OperatorExecutionAction,
   type OperatorHookResult,
   type OperatorMalwareScanner,
+  OsvOverrideLedger,
 } from "../cli/execution-policy.js";
 import { OsvMalwareChecker } from "../shared/package-malware.js";
 import { FileApprovalStore } from "../control-plane/approval-store.js";
@@ -113,6 +114,8 @@ export type StandaloneOperatorOptions = {
    * them). Inject a double in tests; `security.osvCheck: off` disables it.
    */
   malwareScanner?: OperatorMalwareScanner;
+  /** Override ledger for `security.osvCheck: fail-ask` (default: in-memory, 24h TTL). */
+  osvOverrides?: OsvOverrideLedger;
 };
 
 export type StartSessionParams = {
@@ -410,7 +413,8 @@ export type OperatorRuntimeEventType =
   | "capture.browser-recorded"
   | "capture.device-recorded"
   | "capture.os-recorded"
-  | "security.malware-blocked";
+  | "security.malware-blocked"
+  | "security.malware-override";
 
 export class StandaloneOperatorRuntime {
   get rootDir(): string {
@@ -441,9 +445,12 @@ export class StandaloneOperatorRuntime {
   private approvalsReady: Promise<void> | null = null;
   private executionConfig?: OperatorCliExecutionConfig;
   private malwareScanner?: OperatorMalwareScanner;
+  /** `security.osvCheck: fail-ask` overrides, shared by every session of this runtime. */
+  readonly osvOverrides: OsvOverrideLedger;
 
   constructor(private readonly options: StandaloneOperatorOptions) {
     this.events = new OperatorEventBus({ replayLimit: options.replayLimit ?? 200 });
+    this.osvOverrides = options.osvOverrides ?? new OsvOverrideLedger();
     this.approvals = new InMemoryApprovalManager(new FileApprovalStore(path.join(options.rootDir, "approvals.json")));
     this.sessions = new FileSessionStore(path.join(options.rootDir, "sessions.json"));
     this.memory = new FileMemoryStore(path.join(options.rootDir, "memory.json"));
@@ -1119,9 +1126,24 @@ export class StandaloneOperatorRuntime {
         config: params.executionConfig,
         action,
         ...(params.executionConfig.osvCheck === "off" ? {} : { malwareScanner: this.getMalwareScanner() }),
+        ...(params.approvedFingerprints ? { approvedFingerprints: params.approvedFingerprints } : {}),
+        osvOverrides: this.osvOverrides,
       });
       effectiveAction = preToolUse.action;
       preHookResults = [...preToolUse.results];
+      if (preToolUse.malwareScan?.overridden?.length) {
+        this.events.publish({
+          type: "security.malware-override",
+          payload: {
+            ...(params.sessionId ? { sessionId: params.sessionId } : {}),
+            kind: params.kind,
+            source: params.source,
+            command: effectiveAction.command,
+            packages: preToolUse.malwareScan.overridden,
+          },
+          ts: Date.now(),
+        });
+      }
       if (preToolUse.malwareScan?.blocked) {
         this.events.publish({
           type: "security.malware-blocked",
@@ -1164,6 +1186,7 @@ export class StandaloneOperatorRuntime {
             dangerousReasons: decision.dangerousReasons,
             fingerprint,
             reason: preToolUse.reason ?? decision.reason,
+            ...(preToolUse.malwareScan?.approvalRequired ? { uncheckedPackages: preToolUse.malwareScan.unchecked ?? [] } : {}),
           },
         });
         return {

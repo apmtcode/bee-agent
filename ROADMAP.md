@@ -79,13 +79,18 @@ unchecked items are queued. Keep this richer than you found it each run.
       mode instead of throwing.
 - [ ] Run the OSV pre-flight on MCP/plugin server launch specs
       (`checker.checkCommand(command, args)`) once bee-agent spawns MCP servers.
-- [ ] **Malware-block approval escape hatch** (new idea, run 76): a fail-closed
-      "could not check" block (not confirmed malware) should be convertible to
-      `request-approval` with the unchecked package list in the approval
-      metadata, so an offline operator can consciously proceed. Confirmed
-      `MAL-*` blocks stay hard denies. Record the human's override in the
-      approval ledger keyed by `ecosystem:name@version` so the same package is
-      not re-asked within the TTL.
+- [x] **Malware-block approval escape hatch** (run 78) — `security.osvCheck:
+      fail-ask`: unverifiable packages → `request-approval` (metadata
+      `uncheckedPackages`), `MAL-*` stays a hard deny; approved reruns write
+      `OsvOverrideLedger` (`ecosystem:name@version`, 24h TTL) so the package
+      is not re-asked; `security.malware-override` event.
+- [ ] **Override provenance in OSV re-checks** (new idea, run 78): when a later
+      scan of an overridden package succeeds and reports `MAL-*`, revoke the
+      override, publish `security.malware-override-revoked`, and flag every
+      command that ran under it in the session transcript for audit.
+- [ ] Persist `OsvOverrideLedger` next to `approvals.json` so overrides
+      survive a runtime restart (TTL still enforced on load), and expose
+      `security.osv.overrides.list/revoke` RPCs.
 - [ ] **Lockfile-diff malware scan** (new idea, run 74): after a `npm i`/`pip
       install` runs, diff `package-lock.json`/`uv.lock` before vs after and
       OSV-check every *transitive* package that appeared (POST

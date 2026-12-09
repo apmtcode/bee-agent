@@ -40,9 +40,12 @@ export type OperatorCliHookEvent =
 /**
  * OSV package-malware pre-flight mode (`security.osvCheck`).
  * `off` skips the check; `fail-open` (the default when unset) blocks only
- * confirmed malware; `fail-closed` also blocks packages OSV could not vouch for.
+ * confirmed malware; `fail-closed` also blocks packages OSV could not vouch for;
+ * `fail-ask` turns a "could not verify" into an approval request (confirmed
+ * malware is still a hard deny) and remembers the operator's override per
+ * `ecosystem:name@version` for a TTL.
  */
-export type OperatorCliOsvCheckMode = "off" | "fail-open" | "fail-closed";
+export type OperatorCliOsvCheckMode = "off" | "fail-open" | "fail-closed" | "fail-ask";
 
 export type OperatorCliExecutionConfig = {
   permissionMode: OperatorCliPermissionMode;
@@ -74,6 +77,11 @@ export function parseOsvCheckMode(raw: unknown): OperatorCliOsvCheckMode | undef
     case "closed":
     case "strict":
       return "fail-closed";
+    case "fail-ask":
+    case "ask":
+    case "approve":
+    case "approval":
+      return "fail-ask";
     default:
       return undefined;
   }

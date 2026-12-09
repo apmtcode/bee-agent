@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import process from "node:process";
 import { promisify } from "node:util";
 import { describeBashRisks, validateBashCommand } from "../shared/bash-validation.js";
-import type { MalwareScanReport, MalwareVerdict } from "../shared/package-malware.js";
+import type { MalwareScanReport, MalwareVerdict, PackageRef } from "../shared/package-malware.js";
 import type {
   OperatorCliExecutionConfig,
   OperatorCliHookEvent,
@@ -74,8 +74,70 @@ export type OperatorMalwareGateResult = {
   /** True when the command must not run under `mode`. */
   blocked: boolean;
   report: MalwareScanReport;
-  /** Block message (blocked) or a fail-open advisory note (unchecked packages). */
+  /** Block message (blocked), approval prompt, or an advisory note (unchecked packages). */
   message?: string;
+  /**
+   * `fail-ask` only: packages OSV could not vouch for (and no live override
+   * covers) — the command needs a human approval before it may run.
+   */
+  approvalRequired?: boolean;
+  /** Override keys (`ecosystem:name@version`) of the unchecked packages, for approval metadata. */
+  unchecked?: string[];
+  /** Override keys granted by this call (the action was already approved). */
+  overridden?: string[];
+};
+
+/** Ledger key for an OSV override: `ecosystem:name@version` (`@*` when unpinned). */
+export function osvOverrideKey(pkg: Pick<PackageRef, "ecosystem" | "name" | "version">): string {
+  return `${pkg.ecosystem}:${pkg.name}@${pkg.version ?? "*"}`;
+}
+
+/**
+ * Remembers an operator's conscious "proceed although OSV could not check"
+ * per package so the same package is not re-asked within the TTL. Only ever
+ * covers *unknown* verdicts — confirmed malware ignores the ledger.
+ */
+export class OsvOverrideLedger {
+  private readonly entries = new Map<string, number>();
+  private readonly ttlMs: number;
+  private readonly now: () => number;
+
+  constructor(options: { ttlMs?: number; now?: () => number } = {}) {
+    this.ttlMs = options.ttlMs ?? 24 * 60 * 60 * 1000;
+    this.now = options.now ?? Date.now;
+  }
+
+  grant(keys: Iterable<string>): void {
+    const expiresAt = this.now() + this.ttlMs;
+    for (const key of keys) this.entries.set(key, expiresAt);
+  }
+
+  has(key: string): boolean {
+    const expiresAt = this.entries.get(key);
+    if (expiresAt === undefined) return false;
+    if (expiresAt <= this.now()) {
+      this.entries.delete(key);
+      return false;
+    }
+    return true;
+  }
+
+  /** Live overrides, soonest-expiring first. */
+  list(): Array<{ key: string; expiresAt: number }> {
+    const live = [...this.entries.keys()].filter((key) => this.has(key));
+    return live.map((key) => ({ key, expiresAt: this.entries.get(key)! })).sort((a, b) => a.expiresAt - b.expiresAt);
+  }
+
+  revoke(key: string): boolean {
+    return this.entries.delete(key);
+  }
+}
+
+export type OsvGateOptions = {
+  /** The (hook-rewritten) action was already approved by a human this session. */
+  approved?: boolean;
+  /** Override ledger consulted (and, when `approved`, written) in `fail-ask` mode. */
+  overrides?: OsvOverrideLedger;
 };
 
 /**
@@ -83,7 +145,11 @@ export type OperatorMalwareGateResult = {
  * `failClosed` flag — decides whether "could not check" blocks, so one shared
  * checker (and its TTL cache) can serve sessions with different policies.
  */
-export function applyOsvCheckMode(report: MalwareScanReport, mode: OperatorCliOsvCheckMode): OperatorMalwareGateResult {
+export function applyOsvCheckMode(
+  report: MalwareScanReport,
+  mode: OperatorCliOsvCheckMode,
+  options: OsvGateOptions = {},
+): OperatorMalwareGateResult {
   const malware = report.verdicts.filter((v): v is Extract<MalwareVerdict, { status: "malware" }> => v.status === "malware");
   const unknown = report.verdicts.filter((v): v is Extract<MalwareVerdict, { status: "unknown" }> => v.status === "unknown");
   const lines: string[] = [];
@@ -97,6 +163,29 @@ export function applyOsvCheckMode(report: MalwareScanReport, mode: OperatorCliOs
   }
   if (lines.length > 0) {
     return { mode, blocked: true, report, message: lines.join("\n") };
+  }
+  if (mode === "fail-ask" && unknown.length > 0) {
+    const keys = [...new Set(unknown.map((v) => osvOverrideKey(v.package)))];
+    const pending = keys.filter((key) => !options.overrides?.has(key));
+    if (pending.length === 0) {
+      return { mode, blocked: false, report, unchecked: keys, message: `OSV malware check unavailable for ${keys.join(", ")}; proceeding on a prior operator override.` };
+    }
+    if (options.approved) {
+      options.overrides?.grant(pending);
+      return { mode, blocked: false, report, unchecked: keys, overridden: pending, message: `OSV malware check unavailable for ${pending.join(", ")}; proceeding on operator approval (override recorded).` };
+    }
+    const detail = unknown
+      .filter((v) => pending.includes(osvOverrideKey(v.package)))
+      .map((v) => `'${v.package.name}' (${v.package.ecosystem}): ${v.error}`)
+      .join("; ");
+    return {
+      mode,
+      blocked: false,
+      report,
+      approvalRequired: true,
+      unchecked: pending,
+      message: `APPROVAL REQUIRED: OSV could not verify ${detail}. Approve to proceed without a malware check.`,
+    };
   }
   if (unknown.length > 0) {
     const names = unknown.map((v) => `${v.package.name} (${v.package.ecosystem})`).join(", ");
@@ -267,6 +356,13 @@ export async function runOperatorPreToolUseHooks(params: {
    * when absent, when `config.osvCheck` is `off`, or when a hook already denied.
    */
   malwareScanner?: OperatorMalwareScanner;
+  /**
+   * Fingerprints a human already approved. In `fail-ask` mode an approved
+   * (hook-rewritten) action proceeds past "could not verify" and the unchecked
+   * packages are written to `osvOverrides`.
+   */
+  approvedFingerprints?: ReadonlySet<string>;
+  osvOverrides?: OsvOverrideLedger;
 }): Promise<OperatorPreToolUseDecision> {
   const results = (await runOperatorHooks({
     config: params.config,
@@ -317,6 +413,7 @@ export async function runOperatorPreToolUseHooks(params: {
   let malwareScan: OperatorMalwareGateResult | undefined;
   const osvMode = params.config.osvCheck ?? "fail-open";
   if (params.malwareScanner && osvMode !== "off" && outcome !== "deny") {
+    const approved = params.approvedFingerprints?.has(buildOperatorExecutionFingerprint(action)) ?? false;
     let report: MalwareScanReport;
     try {
       report = await params.malwareScanner.checkShell(action.command);
@@ -326,9 +423,16 @@ export async function runOperatorPreToolUseHooks(params: {
       report = { blocked: false, verdicts: [], message: detail };
       malwareScan = osvMode === "fail-closed"
         ? { mode: osvMode, blocked: true, report, message: `BLOCKED: OSV malware check failed: ${detail}` }
-        : { mode: osvMode, blocked: false, report, message: `OSV malware check failed (${detail}); proceeding (fail-open).` };
+        : osvMode === "fail-ask" && !approved
+          ? { mode: osvMode, blocked: false, report, approvalRequired: true, unchecked: [], message: `APPROVAL REQUIRED: OSV malware check failed (${detail}). Approve to proceed without a malware check.` }
+          : { mode: osvMode, blocked: false, report, message: `OSV malware check failed (${detail}); proceeding (${osvMode === "fail-ask" ? "operator approval" : "fail-open"}).` };
     }
-    if (malwareScan) {
+    if (malwareScan?.approvalRequired) {
+      if (outcome !== "deny") {
+        outcome = "request-approval";
+        reason = reason ? `${reason}\n${malwareScan.message}` : malwareScan.message;
+      }
+    } else if (malwareScan) {
       if (malwareScan.blocked) {
         outcome = "deny";
         reason = malwareScan.message;
@@ -336,8 +440,11 @@ export async function runOperatorPreToolUseHooks(params: {
         additionalContext = additionalContext ? `${additionalContext}\n${malwareScan.message}` : malwareScan.message;
       }
     } else if (report.verdicts.length > 0) {
-      malwareScan = applyOsvCheckMode(report, osvMode);
-      if (malwareScan.blocked) {
+      malwareScan = applyOsvCheckMode(report, osvMode, { approved, ...(params.osvOverrides ? { overrides: params.osvOverrides } : {}) });
+      if (malwareScan.approvalRequired) {
+        outcome = "request-approval";
+        reason = reason ? `${reason}\n${malwareScan.message}` : malwareScan.message;
+      } else if (malwareScan.blocked) {
         outcome = "deny";
         reason = malwareScan.message;
       } else if (malwareScan.message) {
