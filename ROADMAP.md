@@ -114,6 +114,20 @@ unchecked items are queued. Keep this richer than you found it each run.
       re-run lifecycle scripts for the clean set — so a malicious
       `postinstall` never executes even once. The post-install scan alone
       reports malware *after* its install script already ran.
+- [x] **Subprocess credential scrub** (run 82, hermes `_sanitize_subprocess_env`
+      + `env_passthrough` port) — `shared/subprocess-env.ts`; background tasks
+      and training jobs no longer inherit provider keys; `security.subprocessEnv:
+      inherit | providers | strict` + passthrough; `BEE_FORCE_` explicit bypass;
+      `security.subprocess-env-scrubbed` event.
+- [ ] **Subprocess scrub follow-ups**: wire `EnvPassthroughRegistry` to skill
+      manifests (`requiredEnv` frontmatter registers on skill load, cleared on
+      session reset); apply the scrub to MCP/plugin server launches once they
+      exist; a `security.subprocessEnv.preview` RPC listing which names a launch
+      would remove.
+- [ ] **Canary credentials** (new idea, run 82): in `strict` mode, substitute
+      per-task canary values for scrubbed provider keys and alert
+      (`security.canary-tripped`) when a canary shows up in outbound requests
+      (url-safety / egress) or tool output — shows which task tried to exfiltrate.
 - [ ] Build a "capability inventory" generator: enumerate bee-agent's exported
       RPC/tool surface (`src/index.ts`) and diff it against `openclaw`,
       `hermes-agent`, `claw-code`, `claude-code` to make parity gaps explicit and

@@ -1,3 +1,4 @@
+import { parseSubprocessEnvPolicy, type SubprocessEnvPolicy } from "../shared/subprocess-env.js";
 import path from "node:path";
 import { readJsonFile, writeJsonAtomic } from "../shared/fs.js";
 
@@ -56,6 +57,13 @@ export type OperatorCliExecutionConfig = {
   osvCheck?: OperatorCliOsvCheckMode;
   /** Raw `security.osvCheck` value that was not recognised (falls back to `fail-open`). */
   invalidOsvCheck?: string;
+  /**
+   * Child-process env policy (`security.subprocessEnv`). Undefined behaves as
+   * `providers`: LLM-provider credentials are scrubbed from spawned tasks.
+   */
+  subprocessEnv?: SubprocessEnvPolicy;
+  /** Raw `security.subprocessEnv` value that was not recognised (falls back to `providers`). */
+  invalidSubprocessEnv?: string;
 };
 
 /** Parse a raw `security.osvCheck` value. Booleans map to on/off for convenience. */
@@ -205,11 +213,17 @@ export function resolveOperatorCliExecutionConfig(
   const rawSecurity = merged.security;
   const rawOsvCheck = isConfigObject(rawSecurity) ? rawSecurity.osvCheck : undefined;
   const osvCheck = parseOsvCheckMode(rawOsvCheck);
+  const rawSubprocessEnv = isConfigObject(rawSecurity) ? rawSecurity.subprocessEnv : undefined;
+  const subprocessEnv = parseSubprocessEnvPolicy(rawSubprocessEnv);
 
   return {
     permissionMode,
     ...(osvCheck ? { osvCheck } : {}),
     ...(rawOsvCheck !== undefined && !osvCheck ? { invalidOsvCheck: String(rawOsvCheck) } : {}),
+    ...(subprocessEnv ? { subprocessEnv } : {}),
+    ...(rawSubprocessEnv !== undefined && !subprocessEnv
+      ? { invalidSubprocessEnv: typeof rawSubprocessEnv === "string" ? rawSubprocessEnv : JSON.stringify(rawSubprocessEnv) }
+      : {}),
     ...(typeof rawPermissionMode === "string" && !SUPPORTED_PERMISSION_MODES.has(rawPermissionMode as OperatorCliPermissionMode)
       ? { invalidPermissionMode: rawPermissionMode }
       : {}),

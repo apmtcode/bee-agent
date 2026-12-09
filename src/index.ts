@@ -1473,3 +1473,17 @@ export {
   type SiblingWrite,
   type WriteStamp,
 } from "./shared/file-state.js";
+export {
+  DEFAULT_SUBPROCESS_ENV_POLICY,
+  describeSubprocessEnvScrub,
+  EnvPassthroughRegistry,
+  FORCE_ENV_PREFIX,
+  isProviderCredentialEnv,
+  isSecretLikeEnvName,
+  parseSubprocessEnvPolicy,
+  PROVIDER_CREDENTIAL_ENV_BLOCKLIST,
+  sanitizeSubprocessEnv,
+  type SanitizedSubprocessEnv,
+  type SubprocessEnvMode,
+  type SubprocessEnvPolicy,
+} from "./shared/subprocess-env.js";

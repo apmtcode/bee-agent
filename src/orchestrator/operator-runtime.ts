@@ -424,7 +424,8 @@ export type OperatorRuntimeEventType =
   | "capture.os-recorded"
   | "security.malware-blocked"
   | "security.malware-override"
-  | "security.lockfile-malware";
+  | "security.lockfile-malware"
+  | "security.subprocess-env-scrubbed";
 
 export class StandaloneOperatorRuntime {
   get rootDir(): string {
@@ -495,6 +496,7 @@ export class StandaloneOperatorRuntime {
     });
     this.transcriptsDir = path.join(options.rootDir, "transcripts");
     this.executionConfig = options.executionConfig;
+    this.backgroundTasks.executionService.setEnvPolicy(options.executionConfig?.subprocessEnv);
   }
 
   async startSession(params: StartSessionParams = {}): Promise<SessionRecord> {
@@ -1080,6 +1082,16 @@ export class StandaloneOperatorRuntime {
       ...(params.cwd ? {} : { cwd: this.rootDir }),
     });
     this.events.publish({ type: "background-task.started", payload: task, ts: Date.now() });
+    const scrub = this.backgroundTasks.executionService.lastEnvScrub;
+    if (scrub && (scrub.removed.length > 0 || scrub.refusedPassthrough.length > 0)) {
+      // Names only — values never leave the parent process.
+      this.events.publish({
+        type: "security.subprocess-env-scrubbed",
+        payload: { taskId: task.id, mode: scrub.mode, removed: scrub.removed, refusedPassthrough: scrub.refusedPassthrough },
+        ts: Date.now(),
+      });
+    }
+    this.backgroundTasks.executionService.lastEnvScrub = undefined;
     if (task.status === "completed") {
       this.events.publish({ type: "background-task.completed", payload: task, ts: Date.now() });
     } else if (task.status === "failed") {
@@ -1820,6 +1832,7 @@ export class StandaloneOperatorRuntime {
 
   setExecutionConfig(config?: OperatorCliExecutionConfig): void {
     this.executionConfig = config;
+    this.backgroundTasks.executionService.setEnvPolicy(config?.subprocessEnv);
   }
 
   async getTranscript(

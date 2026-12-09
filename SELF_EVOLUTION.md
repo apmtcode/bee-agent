@@ -6,6 +6,50 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-09 (run 82, local): subprocess credential scrub — spawned tasks no longer inherit the agent's API keys
+
+**Audited:** hermes-agent `tools/environments/local.py`
+(`_HERMES_PROVIDER_ENV_BLOCKLIST`, `_sanitize_subprocess_env`) and
+`tools/env_passthrough.py` (GHSA-rhgp-j443-p4rf). bee-agent launched every
+background task and training job with `{ ...process.env }`, so any command the
+model ran — and any `postinstall` / prompt-injected `curl` it pulled in — could
+read `ANTHROPIC_API_KEY`, redirect SDKs via `*_BASE_URL`, or grab
+`OPERATOR_VAPID_PRIVATE_KEY`.
+
+**Changed (additive):**
+- `src/shared/subprocess-env.ts`: `PROVIDER_CREDENTIAL_ENV_BLOCKLIST` (LLM
+  provider keys + endpoints + bee-agent's own secrets); `sanitizeSubprocessEnv(
+  base, extra, policy, registry)` with modes `inherit` / `providers` (default)
+  / `strict` (also drops secret-looking names: `*_API_KEY`, `*_TOKEN`,
+  `*_SECRET`, `*_PASSWORD`, … with a safe-list for `PATH`, `SSH_AUTH_SOCK`,
+  etc.); `EnvPassthroughRegistry` (session allowlist that refuses provider
+  credentials, as in the hermes GHSA fix); `BEE_FORCE_<NAME>` in the per-launch
+  `extra` env is the only explicit bypass, and a parent-env `BEE_FORCE_*` is
+  dropped so the parent can't pre-arm a bypass for every child; `describeSubprocessEnvScrub` (names only, never values).
+- Config `security.subprocessEnv` (string / boolean / `{ mode, passthrough }`;
+  unrecognised → `invalidSubprocessEnv`, falls back to `providers`).
+- `BackgroundTaskExecutionService.setEnvPolicy` + `lastEnvScrub`; the runtime
+  applies the config policy on construct / `setExecutionConfig` and publishes
+  `security.subprocess-env-scrubbed { taskId, mode, removed, refusedPassthrough }`.
+- `LocalTrainingExecutionService` launches with the same default scrub.
+- User-configured hooks still inherit the full env (operator-authored, not model-driven).
+
+**Tests:** new `subprocess-env.test.ts` (9): inherit/providers/strict, passthrough
+refusal, extra + force-prefix semantics, name classification, policy parsing,
+config surfacing, real `FileBackgroundTaskStore` launch env (scrubbed by default,
+inherit when configured). `npm run build` ✅, `npm test` ✅ **1076/1076**
+(111 files), `tsc -p tsconfig.src.json` ✅ (full tsc: 71 pre-existing test-file
+errors, none new).
+
+**New idea (ROADMAP):** *Canary credentials*: in `strict` mode replace each
+scrubbed provider key with a unique per-task canary value (`sk-ant-canary-<taskId>`)
+instead of dropping it, and have the egress / URL-safety layer + transcript
+scanner alert (`security.canary-tripped`) when a canary appears in an outbound
+request or tool output. This shows *which* task tried to exfiltrate, where plain
+removal only stops it.
+
+---
+
 ## 2026-12-09 (run 81, local): gate-strength metric — is the replay confidence gate refusing the right requests?
 
 **Audited:** the movement confidence gate (`confidence.ts`) after run 79 gave

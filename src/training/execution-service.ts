@@ -1,3 +1,4 @@
+import { sanitizeSubprocessEnv } from "../shared/subprocess-env.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -45,10 +46,9 @@ export class LocalTrainingExecutionService {
     const launchScriptPath = path.join(this.rootDir, job.execution.launchScript);
     const child = this.spawnProcess(launchScriptPath, [], {
       cwd: this.rootDir,
-      env: {
-        ...process.env,
-        ...job.execution.environment,
-      },
+      // Training jobs get the same provider-credential scrub as background
+      // tasks; a job that truly needs a key passes it as BEE_FORCE_<NAME>.
+      env: sanitizeSubprocessEnv(process.env, job.execution.environment ?? {}).env,
       stdio: "ignore",
       detached: true,
     });

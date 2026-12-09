@@ -1,3 +1,4 @@
+import { DEFAULT_SUBPROCESS_ENV_POLICY, sanitizeSubprocessEnv, type SubprocessEnvPolicy } from "../shared/subprocess-env.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -159,6 +160,19 @@ export class BackgroundTaskExecutionService {
     private readonly isProcessRunningImpl: IsProcessRunning = defaultIsProcessRunning,
   ) {}
 
+  /** Child-env policy (`security.subprocessEnv`); default scrubs provider credentials. */
+  private envPolicy: SubprocessEnvPolicy = DEFAULT_SUBPROCESS_ENV_POLICY;
+  /** Names removed from the most recent launch's env (values never kept). */
+  lastEnvScrub?: { mode: SubprocessEnvPolicy["mode"]; removed: string[]; refusedPassthrough: string[] };
+
+  setEnvPolicy(policy?: SubprocessEnvPolicy): void {
+    this.envPolicy = policy ?? DEFAULT_SUBPROCESS_ENV_POLICY;
+  }
+
+  getEnvPolicy(): SubprocessEnvPolicy {
+    return this.envPolicy;
+  }
+
   async writeArtifacts(task: BackgroundTaskRecord): Promise<void> {
     const launchScriptPath = path.join(this.rootDir, task.execution.launchScript);
     await ensureParentDir(launchScriptPath);
@@ -170,13 +184,18 @@ export class BackgroundTaskExecutionService {
 
   async launch(task: BackgroundTaskRecord): Promise<{ pid: number }> {
     const launchScriptPath = path.join(this.rootDir, task.execution.launchScript);
-    const child = this.spawnProcess(launchScriptPath, [], {
-      cwd: this.rootDir,
-      env: {
-        ...process.env,
+    const scrub = sanitizeSubprocessEnv(
+      process.env,
+      {
         OPENCLAW_BACKGROUND_TASK_ID: task.id,
         OPENCLAW_BACKGROUND_TASK_KIND: task.kind,
       },
+      this.envPolicy,
+    );
+    this.lastEnvScrub = { mode: this.envPolicy.mode, removed: scrub.removed, refusedPassthrough: scrub.refusedPassthrough };
+    const child = this.spawnProcess(launchScriptPath, [], {
+      cwd: this.rootDir,
+      env: scrub.env,
       stdio: "ignore",
       detached: true,
     });
