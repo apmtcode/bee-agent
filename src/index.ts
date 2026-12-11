@@ -90,6 +90,11 @@ export {
 } from "./harness/session-store.js";
 export {
   JsonlTranscriptStore,
+  redactTranscriptMessage,
+  type JsonlTranscriptStoreOptions,
+  type TranscriptRedactionEvent,
+  type TranscriptRedactionMarker,
+  type TranscriptScrubResult,
   type TranscriptAppendMessageParams,
   type TranscriptHeader,
   type TranscriptMessageRecord,
@@ -392,6 +397,7 @@ export {
   type StandaloneOperatorOptions,
   type TeammateStatus,
   type OsvOverrideListResult,
+  type TranscriptScrubSummary,
   type OsvOverrideRevokeResult,
 } from "./orchestrator/operator-runtime.js";
 export {

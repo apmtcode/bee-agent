@@ -6,6 +6,54 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-11 (run 86, local): secrets no longer land in session transcripts
+
+**Audited:** where `redactSecrets` (run 18, hermes port) was applied. It
+covered the training exporter, the context compressor and title generation,
+but not `JsonlTranscriptStore`. Transcripts are long-lived plaintext that gets
+re-read into exports, summaries and `transcript.get`. A key pasted into a turn
+(or echoed in a cron failure message) sat on disk forever.
+
+**Changed (additive):**
+- `harness/transcript-store.ts`:
+  - The constructor takes `{ redact?: boolean (default true), onRedacted? }`.
+  - `appendMessage` masks content and metadata (`redactSecretsDeep`) and stamps
+    `message.redacted { kinds: {kind: count}, metadata? }`.
+  - Observer errors never break a write.
+  - New `redactTranscriptMessage` helper, and `scrub()` for retroactive
+    rewrites. `scrub()` writes atomically (tmp + rename, 0600), only when
+    something changed. Unparseable lines are kept, with any secrets inside
+    them masked. It is idempotent.
+- Config: `security.redactTranscripts` (boolean; unset means on).
+- Runtime:
+  - New `openTranscript(file, sessionId)` is used by `startSession`,
+    `recordTurn` and cron failure notes. It publishes
+    `security.transcript-redacted` with kinds and counts only.
+  - New `scrubTranscripts({ sessionId? })` and the
+    `security.transcripts.scrub` RPC, which is typed in the result map and
+    returns `notFound` for an unknown session. Exports were added to
+    `src/index.ts`.
+
+**Tests:** new `harness/transcript-redaction.test.ts` (6 tests):
+- On-disk masking with the marker and the event (no values in the event).
+- The opt-out path, and a throwing observer.
+- The clean-message passthrough.
+- Retroactive scrub: atomic, 0600, bad line kept, ids and header kept,
+  idempotent, missing file handled.
+- Runtime `recordTurn` default.
+- Config opt-out, then the scrub RPC, plus the unknown-session case.
+
+Results: `npm run build` ✅, `tsc -p tsconfig.src.json` ✅, `npm test` ✅
+**1098/1098** (114 files). The full tsc count is unchanged at 71
+(pre-existing, test files only).
+
+**New idea (ROADMAP):** *Secret handle vault*. Move a deliberately pasted
+secret into a 0600/keychain vault and replace it with `{{secret:<id>}}`. Tools
+resolve the handle only at exec time, so the model can use a credential
+without ever reading it back.
+
+---
+
 ## 2026-12-11 (run 85, local): live-vs-CV refusal drift — is real traffic leaving the demonstrated region?
 
 **Audited:** the movement confidence gate at serve time. Run 83 persisted the

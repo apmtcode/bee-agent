@@ -538,9 +538,24 @@ unchecked items are queued. Keep this richer than you found it each run.
 - [x] **Secret redaction** (`shared/redact.ts`) — run 18. Prefix/env/JSON/
       header/PEM/connstr/userinfo/JWT patterns, `redactSecretsDeep`, wired into
       `LocalTrainingExporter` (default on).
-- [ ] Apply `redactSecrets` to transcript writes (`JsonlTranscriptStore`), CLI
-      log output, and background-task output files, each behind an option that
-      defaults on.
+- [x] **Transcript-write redaction** (run 86) — `JsonlTranscriptStore`
+      masks content + metadata before append (default on,
+      `security.redactTranscripts: false` opts out), stamps
+      `message.redacted { kinds, metadata? }`, publishes
+      `security.transcript-redacted` (counts only); `scrub()` +
+      `security.transcripts.scrub { sessionId? }` RPC retroactively rewrites
+      legacy transcripts atomically (0600, bad lines kept, idempotent).
+- [ ] Apply `redactSecrets` to CLI log output and background-task output files
+      (same default-on pattern); redact `recordTurn` trajectory observation
+      summaries (they still persist raw `userText`).
+- [ ] Make `JsonlTranscriptStore.loadRecords` tolerate a corrupt line (skip +
+      count) instead of throwing on the whole transcript.
+- [ ] **Secret handle vault** (new idea, run 86): instead of losing a secret
+      the user pastes on purpose, move it into a 0600/keychain-backed vault and
+      replace it in the transcript and LLM context with `{{secret:<id>}}`; tool
+      and subprocess launches resolve handles only at exec time (never back
+      into model context), so the model can *use* a credential without ever
+      re-reading it, and `security.secrets.list/forget` manage the vault.
 - [ ] **Secret-leak tripwire on outbound channels**: `findSecrets` on every
       control-plane delivery (webhook chat, push, delivery targets) and tool
       result entering LLM context; redact + emit `security.secret_leak` on the

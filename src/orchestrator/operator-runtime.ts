@@ -40,7 +40,12 @@ import {
   type TrajectorySpan,
 } from "../capture/trajectory.js";
 import type { ReplayManifest } from "../capture/replay.js";
-import { JsonlTranscriptStore, type TranscriptReadOptions, type TranscriptRecord } from "../harness/transcript-store.js";
+import {
+  JsonlTranscriptStore,
+  type TranscriptReadOptions,
+  type TranscriptRecord,
+  type TranscriptScrubResult,
+} from "../harness/transcript-store.js";
 import {
   FileBackgroundTaskStore,
   type BackgroundTaskExecutionState,
@@ -102,6 +107,15 @@ import type { DeviceCaptureInput } from "../capture/device-adapter.js";
 import type { OsObservationInput } from "../capture/os-observer.js";
 import type { CaptureRecordResult } from "../capture/recorder.js";
 import { LocalTrainingExporter, type CreateReviewedExportParams } from "../training/exporter.js";
+
+export type TranscriptScrubSummary = {
+  sessions: number;
+  scanned: number;
+  redacted: number;
+  rewrittenFiles: number;
+  kinds: TranscriptScrubResult["kinds"];
+  files: Array<TranscriptScrubResult & { sessionId: string }>;
+};
 
 export type OsvOverrideListResult = { overrides: OsvOverrideEntry[]; count: number };
 export type OsvOverrideRevokeResult = { revoked: OsvOverrideEntry[]; count: number };
@@ -430,7 +444,8 @@ export type OperatorRuntimeEventType =
   | "security.malware-override"
   | "security.malware-override-revoked"
   | "security.lockfile-malware"
-  | "security.subprocess-env-scrubbed";
+  | "security.subprocess-env-scrubbed"
+  | "security.transcript-redacted";
 
 export class StandaloneOperatorRuntime {
   get rootDir(): string {
@@ -507,7 +522,7 @@ export class StandaloneOperatorRuntime {
   async startSession(params: StartSessionParams = {}): Promise<SessionRecord> {
     const sessionId = randomUUID();
     const transcriptFile = path.join(this.transcriptsDir, `${sessionId}.jsonl`);
-    const transcript = new JsonlTranscriptStore(transcriptFile);
+    const transcript = this.openTranscript(transcriptFile, sessionId);
     await transcript.ensureHeader({ sessionId, ...(params.cwd ? { cwd: params.cwd } : {}) });
     const session = await this.sessions.upsert({
       id: sessionId,
@@ -626,6 +641,59 @@ export class StandaloneOperatorRuntime {
       },
     });
     return request;
+  }
+
+  /**
+   * Transcript writer honouring `security.redactTranscripts` (default on).
+   * Masking publishes `security.transcript-redacted` with kinds/counts only.
+   */
+  openTranscript(transcriptFile: string, sessionId?: string): JsonlTranscriptStore {
+    return new JsonlTranscriptStore(transcriptFile, {
+      redact: this.executionConfig?.redactTranscripts !== false,
+      onRedacted: (event) => {
+        this.events.publish({
+          type: "security.transcript-redacted",
+          payload: { ...(sessionId ? { sessionId } : {}), ...event },
+          ts: Date.now(),
+        });
+      },
+    });
+  }
+
+  /**
+   * Retroactively mask secrets in persisted transcripts — one session or all.
+   * Files are rewritten atomically only when something was masked.
+   */
+  async scrubTranscripts(params: { sessionId?: string } = {}): Promise<TranscriptScrubSummary> {
+    let sessions: SessionRecord[];
+    if (params.sessionId) {
+      const session = await this.sessions.get(params.sessionId);
+      if (!session) throw new Error(`Unknown session: ${params.sessionId}`);
+      sessions = [session];
+    } else {
+      sessions = await this.sessions.list();
+    }
+    const summary: TranscriptScrubSummary = { sessions: 0, scanned: 0, redacted: 0, rewrittenFiles: 0, kinds: {}, files: [] };
+    for (const session of sessions) {
+      if (!session.transcriptFile) continue;
+      const result = await new JsonlTranscriptStore(session.transcriptFile).scrub();
+      summary.sessions += 1;
+      summary.scanned += result.scanned;
+      summary.redacted += result.redacted;
+      if (result.rewritten) {
+        summary.rewrittenFiles += 1;
+        summary.files.push({ sessionId: session.id, ...result });
+        for (const [kind, count] of Object.entries(result.kinds) as Array<[keyof TranscriptScrubSummary["kinds"], number]>) {
+          summary.kinds[kind] = (summary.kinds[kind] ?? 0) + count;
+        }
+        this.events.publish({
+          type: "security.transcript-redacted",
+          payload: { sessionId: session.id, retroactive: true, redacted: result.redacted, kinds: result.kinds },
+          ts: Date.now(),
+        });
+      }
+    }
+    return summary;
   }
 
   /** Live `security.osvCheck: fail-ask` overrides (persisted in `osv-overrides.json`). */
@@ -1652,7 +1720,7 @@ export class StandaloneOperatorRuntime {
     if (!session?.transcriptFile) {
       throw new Error(`Unknown session: ${params.sessionId}`);
     }
-    const transcript = new JsonlTranscriptStore(session.transcriptFile);
+    const transcript = this.openTranscript(session.transcriptFile, session.id);
     await transcript.appendMessage({ role: "user", content: params.userText });
     await transcript.appendMessage({ role: "assistant", content: params.assistantText });
 

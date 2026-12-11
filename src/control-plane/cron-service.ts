@@ -11,7 +11,6 @@ import {
   type DeliveryTarget,
 } from "./delivery.js";
 import { FileCronStore, type CronJob, type CronJobLastStatus, type CronRun } from "./cron-store.js";
-import { JsonlTranscriptStore } from "../harness/transcript-store.js";
 import type { StandaloneOperatorOptions, StandaloneOperatorRuntime } from "../orchestrator/operator-runtime.js";
 function hasOwn<T extends object, K extends PropertyKey>(value: T, key: K): boolean {
   return Object.prototype.hasOwnProperty.call(value, key);
@@ -322,7 +321,7 @@ export class OperatorCronService {
       await this.runtime.failSession(session.id);
       const transcriptSession = await this.runtime.getSession(session.id);
       if (transcriptSession?.transcriptFile) {
-        const transcript = new JsonlTranscriptStore(transcriptSession.transcriptFile);
+        const transcript = this.runtime.openTranscript(transcriptSession.transcriptFile, session.id);
         await transcript.appendMessage({
           role: "assistant",
           content: `Cron execution failed: ${message}`,

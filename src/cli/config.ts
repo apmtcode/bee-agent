@@ -64,6 +64,11 @@ export type OperatorCliExecutionConfig = {
   subprocessEnv?: SubprocessEnvPolicy;
   /** Raw `security.subprocessEnv` value that was not recognised (falls back to `providers`). */
   invalidSubprocessEnv?: string;
+  /**
+   * `security.redactTranscripts`: mask secrets in session transcripts before
+   * they are written. Present only when explicitly set; undefined behaves as true.
+   */
+  redactTranscripts?: boolean;
 };
 
 /** Parse a raw `security.osvCheck` value. Booleans map to on/off for convenience. */
@@ -215,8 +220,10 @@ export function resolveOperatorCliExecutionConfig(
   const osvCheck = parseOsvCheckMode(rawOsvCheck);
   const rawSubprocessEnv = isConfigObject(rawSecurity) ? rawSecurity.subprocessEnv : undefined;
   const subprocessEnv = parseSubprocessEnvPolicy(rawSubprocessEnv);
+  const rawRedactTranscripts = isConfigObject(rawSecurity) ? rawSecurity.redactTranscripts : undefined;
 
   return {
+    ...(typeof rawRedactTranscripts === "boolean" ? { redactTranscripts: rawRedactTranscripts } : {}),
     permissionMode,
     ...(osvCheck ? { osvCheck } : {}),
     ...(rawOsvCheck !== undefined && !osvCheck ? { invalidOsvCheck: String(rawOsvCheck) } : {}),

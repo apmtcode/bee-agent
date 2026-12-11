@@ -178,6 +178,7 @@ export interface ControlPlaneResultMap {
   "runs.list": Awaited<ReturnType<StandaloneOperatorRuntime["listRuns"]>>;
   "transcript.get": Awaited<ReturnType<StandaloneOperatorRuntime["getTranscript"]>>;
   "approvals.list": Awaited<ReturnType<StandaloneOperatorRuntime["listApprovals"]>>;
+  "security.transcripts.scrub": Awaited<ReturnType<StandaloneOperatorRuntime["scrubTranscripts"]>>;
   "security.osv.overrides.list": ReturnType<StandaloneOperatorRuntime["listOsvOverrides"]>;
   "security.osv.overrides.revoke": ReturnType<StandaloneOperatorRuntime["revokeOsvOverrides"]>;
   "approvals.resolve": NonNullable<Awaited<ReturnType<StandaloneOperatorRuntime["resolveApproval"]>>>;
@@ -1184,6 +1185,13 @@ export class OperatorControlPlaneServer {
           const sessionId = getString(request.params, "sessionId");
           const transcript = await this.options.runtime.getTranscript(sessionId, getTranscriptReadOptions(request.params));
           return ok(transcript);
+        }
+        case "security.transcripts.scrub": {
+          const sessionId = getOptionalString(request.params, "sessionId");
+          if (sessionId && !(await this.options.runtime.getSession(sessionId))) {
+            return notFound(`unknown session: ${sessionId}`);
+          }
+          return ok(await this.options.runtime.scrubTranscripts(sessionId ? { sessionId } : {}));
         }
         case "security.osv.overrides.list":
           return ok(this.options.runtime.listOsvOverrides());
