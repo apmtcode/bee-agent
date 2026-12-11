@@ -69,6 +69,11 @@ export type OperatorCliExecutionConfig = {
    * they are written. Present only when explicitly set; undefined behaves as true.
    */
   redactTranscripts?: boolean;
+  /**
+   * `security.redactBackgroundOutput`: mask secrets in background task output
+   * (reads, writes, at-rest scrub on completion). Undefined behaves as true.
+   */
+  redactBackgroundOutput?: boolean;
 };
 
 /** Parse a raw `security.osvCheck` value. Booleans map to on/off for convenience. */
@@ -221,9 +226,11 @@ export function resolveOperatorCliExecutionConfig(
   const rawSubprocessEnv = isConfigObject(rawSecurity) ? rawSecurity.subprocessEnv : undefined;
   const subprocessEnv = parseSubprocessEnvPolicy(rawSubprocessEnv);
   const rawRedactTranscripts = isConfigObject(rawSecurity) ? rawSecurity.redactTranscripts : undefined;
+  const rawRedactBackgroundOutput = isConfigObject(rawSecurity) ? rawSecurity.redactBackgroundOutput : undefined;
 
   return {
     ...(typeof rawRedactTranscripts === "boolean" ? { redactTranscripts: rawRedactTranscripts } : {}),
+    ...(typeof rawRedactBackgroundOutput === "boolean" ? { redactBackgroundOutput: rawRedactBackgroundOutput } : {}),
     permissionMode,
     ...(osvCheck ? { osvCheck } : {}),
     ...(rawOsvCheck !== undefined && !osvCheck ? { invalidOsvCheck: String(rawOsvCheck) } : {}),

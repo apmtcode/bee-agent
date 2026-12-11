@@ -6,6 +6,66 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-11 (run 88, local): secrets no longer leak through background-task output or turn metadata
+
+**Audited:** the places run 86's transcript redaction didn't reach.
+- Background-task `output.log` files are appended raw by the launch script.
+  `background.tasks.output` returned them verbatim into RPC and model
+  context, so a `printenv` or a verbose `curl -H "Authorization: ..."` put
+  live credentials straight in front of the model. They also stayed on disk.
+- `recordTurn` masked the transcript but still persisted raw `userText` and
+  `assistantText` into the trajectory store, the memory session summary and
+  skill candidates.
+
+**Changed (additive):**
+- `harness/background-tasks.ts`:
+  - `BackgroundTaskExecutionService.setOutputRedaction(enabled, onRedacted?)`.
+    Redaction is on by default.
+  - `readOutput` masks the content before line slicing, including for running
+    tasks.
+  - `writeOutput` masks the content and writes the file as 0600.
+  - New `scrubOutput(task)` does an atomic tmp + rename rewrite. It skips
+    tasks that are still running (by record status or live pid), because the
+    shell's `>>` fd would keep writing to the old inode and later output
+    would be lost.
+  - `FileBackgroundTaskStore.scrubOutputs({ taskId? })`.
+  - At-rest auto-scrub runs when reconcile first moves a task to
+    completed/failed. It is best-effort and never blocks recovery. Cancelled
+    tasks are left to the explicit scrub.
+  - Observer errors are swallowed.
+- Config: `security.redactBackgroundOutput` (boolean; unset means on).
+- Runtime:
+  - The redaction policy is applied at construction and on
+    `setExecutionConfig`.
+  - `security.background-output-redacted` events carry kinds and counts only.
+  - New `scrubBackgroundOutputs()` and the typed `security.background.scrub
+    { taskId? }` RPC, which returns `notFound` for an unknown task.
+  - `recordTurn` masks the trajectory, memory and skill-candidate text under
+    `security.redactTranscripts`.
+  - New types are exported from `src/index.ts`.
+
+**Tests:** new `harness/background-output-redaction.test.ts` (8 tests):
+- Masking on read while a task runs, and the live file left untouched.
+- `writeOutput` masking, the 0600 mode and a counts-only event.
+- At-rest scrub on sync that runs exactly once and is idempotent.
+- The opt-out path and the `disabled` skip.
+- A throwing observer.
+- Runtime config parsing, a config-reload re-enable, and the scrub RPC
+  (including the not-found case and the event).
+- `recordTurn` masking of trajectory, memory and skill-candidate text, and
+  its opt-out.
+
+Results: `npm run build` ✅, `tsc -p tsconfig.src.json` ✅, `npm test` ✅
+**1111/1111** (116 files). The full tsc count is unchanged at 71
+(pre-existing, test files only).
+
+**New idea (ROADMAP):** *Streaming output redaction filter*. Pipe background
+commands through a line-buffered masking filter in the launch script, so
+secrets never reach `output.log` even mid-run. The at-rest scrub then becomes
+a fallback rather than the main protection.
+
+---
+
 ## 2026-12-11 (run 87, local): drift-region capture — plan demonstrations where users were refused
 
 **Audited:** the path from a live gate refusal to a recording prompt. Run 85

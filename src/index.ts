@@ -67,6 +67,9 @@ export {
 export {
   FileBackgroundTaskStore,
   BackgroundTaskExecutionService,
+  type BackgroundOutputRedactionEvent,
+  type BackgroundOutputScrubResult,
+  type BackgroundOutputScrubSummary,
   type BackgroundTaskExecution,
   type BackgroundTaskExecutionState,
   type BackgroundTaskKind,

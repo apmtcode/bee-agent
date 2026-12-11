@@ -4,8 +4,47 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { ensureParentDir, readJsonFile, writeJsonAtomic } from "../shared/fs.js";
+import { findSecrets, redactSecrets, type SecretKind } from "../shared/redact.js";
 
 export type BackgroundTaskKind = "task" | "monitor";
+
+/** Emitted (counts/kinds only, never values) when task output is masked. */
+export type BackgroundOutputRedactionEvent = {
+  taskId: string;
+  phase: "write" | "scrub";
+  redacted: number;
+  kinds: Partial<Record<SecretKind, number>>;
+};
+
+export type BackgroundOutputScrubResult = {
+  taskId: string;
+  file: string;
+  redacted: number;
+  kinds: Partial<Record<SecretKind, number>>;
+  rewritten: boolean;
+  /** Why the file was left untouched (process still writing, or redaction off). */
+  skipped?: "running" | "disabled" | "missing";
+};
+
+export type BackgroundOutputScrubSummary = {
+  tasks: number;
+  rewrittenFiles: number;
+  redacted: number;
+  skippedRunning: number;
+  kinds: Partial<Record<SecretKind, number>>;
+  files: BackgroundOutputScrubResult[];
+};
+
+function countSecretKinds(text: string): { total: number; kinds: Partial<Record<SecretKind, number>> } {
+  const kinds: Partial<Record<SecretKind, number>> = {};
+  const findings = findSecrets(text);
+  for (const finding of findings) kinds[finding.kind] = (kinds[finding.kind] ?? 0) + 1;
+  return { total: findings.length, kinds };
+}
+
+function isTerminalStatus(status: BackgroundTaskStatus): boolean {
+  return status === "completed" || status === "failed" || status === "cancelled";
+}
 export type BackgroundTaskStatus = "planned" | "running" | "completed" | "failed" | "cancelled";
 
 export type BackgroundTaskExecution = {
@@ -165,6 +204,27 @@ export class BackgroundTaskExecutionService {
   /** Names removed from the most recent launch's env (values never kept). */
   lastEnvScrub?: { mode: SubprocessEnvPolicy["mode"]; removed: string[]; refusedPassthrough: string[] };
 
+  /** `security.redactBackgroundOutput` (default on): mask secrets in task output. */
+  private redactOutput = true;
+  private onOutputRedacted?: (event: BackgroundOutputRedactionEvent) => void;
+
+  setOutputRedaction(enabled: boolean, onRedacted?: (event: BackgroundOutputRedactionEvent) => void): void {
+    this.redactOutput = enabled;
+    this.onOutputRedacted = onRedacted;
+  }
+
+  get redactingOutput(): boolean {
+    return this.redactOutput;
+  }
+
+  private notifyRedacted(event: BackgroundOutputRedactionEvent): void {
+    try {
+      this.onOutputRedacted?.(event);
+    } catch {
+      // Observers never break output handling.
+    }
+  }
+
   setEnvPolicy(policy?: SubprocessEnvPolicy): void {
     this.envPolicy = policy ?? DEFAULT_SUBPROCESS_ENV_POLICY;
   }
@@ -259,7 +319,50 @@ export class BackgroundTaskExecutionService {
   async writeOutput(task: BackgroundTaskRecord, content: string): Promise<void> {
     const outputPath = path.join(this.rootDir, task.execution.outputFile);
     await ensureParentDir(outputPath);
-    await fs.writeFile(outputPath, content, "utf8");
+    let body = content;
+    if (this.redactOutput) {
+      const counted = countSecretKinds(content);
+      if (counted.total > 0) {
+        body = redactSecrets(content);
+        this.notifyRedacted({ taskId: task.id, phase: "write", redacted: counted.total, kinds: counted.kinds });
+      }
+    }
+    await fs.writeFile(outputPath, body, { encoding: "utf8", mode: 0o600 });
+  }
+
+  /**
+   * Retroactively mask secrets in a task's on-disk output. The launch script
+   * appends with `>>`, so a live process keeps its fd on the old inode — a
+   * rename-rewrite while it runs would silently drop later output. Running
+   * tasks (by record status or live pid) are therefore skipped.
+   */
+  async scrubOutput(task: BackgroundTaskRecord): Promise<BackgroundOutputScrubResult> {
+    const file = path.join(this.rootDir, task.execution.outputFile);
+    const result: BackgroundOutputScrubResult = { taskId: task.id, file, redacted: 0, kinds: {}, rewritten: false };
+    if (!this.redactOutput) return { ...result, skipped: "disabled" };
+    const pid = task.execution.processId;
+    if (!isTerminalStatus(task.status) || (typeof pid === "number" && this.isProcessRunningImpl(pid))) {
+      return { ...result, skipped: "running" };
+    }
+    let raw: string;
+    try {
+      raw = await fs.readFile(file, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { ...result, skipped: "missing" };
+      throw error;
+    }
+    const counted = countSecretKinds(raw);
+    if (counted.total === 0) return result;
+    const masked = redactSecrets(raw);
+    if (masked === raw) return result;
+    const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${randomUUID()}.tmp`);
+    await fs.writeFile(tmp, masked, { encoding: "utf8", mode: 0o600 });
+    await fs.rename(tmp, file);
+    result.redacted = counted.total;
+    result.kinds = counted.kinds;
+    result.rewritten = true;
+    this.notifyRedacted({ taskId: task.id, phase: "scrub", redacted: counted.total, kinds: counted.kinds });
+    return result;
   }
 
   async readOutput(
@@ -267,7 +370,10 @@ export class BackgroundTaskExecutionService {
     options: ReadBackgroundTaskOutputOptions = {},
   ): Promise<string | undefined> {
     try {
-      const content = await fs.readFile(path.join(this.rootDir, task.execution.outputFile), "utf8");
+      const rawContent = await fs.readFile(path.join(this.rootDir, task.execution.outputFile), "utf8");
+      // Mask before slicing so a secret can never be returned to the caller
+      // (and from there into model context), even while the task still runs.
+      const content = this.redactOutput ? redactSecrets(rawContent) : rawContent;
       const lineLimit = options.lineLimit ?? 200;
       const offset = Math.max(0, options.offset ?? 0);
       const lines = content.split("\n");
@@ -475,6 +581,39 @@ export class FileBackgroundTaskStore {
     return await this.executionService.readOutput(task, readOptions);
   }
 
+  /** Retroactively scrub one task's output, or every task's (running tasks are skipped). */
+  async scrubOutputs(params: { taskId?: string } = {}): Promise<BackgroundOutputScrubSummary> {
+    let tasks: BackgroundTaskRecord[];
+    if (params.taskId) {
+      const task = await this.get(params.taskId);
+      if (!task) throw new Error(`Unknown background task: ${params.taskId}`);
+      tasks = [task];
+    } else {
+      tasks = await this.list();
+    }
+    const summary: BackgroundOutputScrubSummary = {
+      tasks: 0,
+      rewrittenFiles: 0,
+      redacted: 0,
+      skippedRunning: 0,
+      kinds: {},
+      files: [],
+    };
+    for (const task of tasks) {
+      const result = await this.executionService.scrubOutput(task);
+      summary.tasks += 1;
+      if (result.skipped === "running") summary.skippedRunning += 1;
+      if (!result.rewritten) continue;
+      summary.rewrittenFiles += 1;
+      summary.redacted += result.redacted;
+      summary.files.push(result);
+      for (const [kind, count] of Object.entries(result.kinds) as Array<[SecretKind, number]>) {
+        summary.kinds[kind] = (summary.kinds[kind] ?? 0) + count;
+      }
+    }
+    return summary;
+  }
+
   private async reconcileTask(task: BackgroundTaskRecord): Promise<BackgroundTaskRecoveryResult> {
     const state = await this.executionService.readState(task);
     if (state) {
@@ -558,6 +697,21 @@ export class FileBackgroundTaskStore {
       };
     }
     const saved = await this.update(previous.id, () => next);
+    // At-rest protection: once the script reports the task finished (and the
+    // process is gone), mask any secrets it printed. Never blocks recovery.
+    // Cancelled tasks are left to the explicit scrub — SIGTERM may not have
+    // landed yet.
+    if (
+      (next.status === "completed" || next.status === "failed") &&
+      !isTerminalStatus(previous.status) &&
+      this.executionService.redactingOutput
+    ) {
+      try {
+        await this.executionService.scrubOutput(saved ?? next);
+      } catch {
+        // best effort
+      }
+    }
     return {
       task: saved ?? next,
       changed: true,

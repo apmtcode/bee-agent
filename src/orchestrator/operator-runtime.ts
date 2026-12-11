@@ -48,6 +48,7 @@ import {
 } from "../harness/transcript-store.js";
 import {
   FileBackgroundTaskStore,
+  type BackgroundOutputScrubSummary,
   type BackgroundTaskExecutionState,
   type BackgroundTaskKind,
   type BackgroundTaskRecord,
@@ -56,6 +57,7 @@ import {
   type ReadBackgroundTaskOutputOptions,
   type StartBackgroundTaskParams,
 } from "../harness/background-tasks.js";
+import { redactSecrets } from "../shared/redact.js";
 import { FileSessionStore } from "../harness/session-store.js";
 import { FileMemoryStore } from "../memory/memory-store.js";
 import { OperatorEventBus, type OperatorEvent } from "../kernel/event-bus.js";
@@ -445,7 +447,8 @@ export type OperatorRuntimeEventType =
   | "security.malware-override-revoked"
   | "security.lockfile-malware"
   | "security.subprocess-env-scrubbed"
-  | "security.transcript-redacted";
+  | "security.transcript-redacted"
+  | "security.background-output-redacted";
 
 export class StandaloneOperatorRuntime {
   get rootDir(): string {
@@ -517,6 +520,26 @@ export class StandaloneOperatorRuntime {
     this.transcriptsDir = path.join(options.rootDir, "transcripts");
     this.executionConfig = options.executionConfig;
     this.backgroundTasks.executionService.setEnvPolicy(options.executionConfig?.subprocessEnv);
+    this.applyBackgroundOutputRedaction();
+  }
+
+  /**
+   * `security.redactBackgroundOutput` (default on): mask secrets in background
+   * task output on read/write and at rest once a task finishes. Publishes
+   * `security.background-output-redacted` with kinds/counts only.
+   */
+  private applyBackgroundOutputRedaction(): void {
+    this.backgroundTasks.executionService.setOutputRedaction(
+      this.executionConfig?.redactBackgroundOutput !== false,
+      (event) => {
+        this.events.publish({ type: "security.background-output-redacted", payload: event, ts: Date.now() });
+      },
+    );
+  }
+
+  /** Retroactively mask secrets in background task output files (running tasks skipped). */
+  async scrubBackgroundOutputs(params: { taskId?: string } = {}): Promise<BackgroundOutputScrubSummary> {
+    return await this.backgroundTasks.scrubOutputs(params);
   }
 
   async startSession(params: StartSessionParams = {}): Promise<SessionRecord> {
@@ -1724,6 +1747,13 @@ export class StandaloneOperatorRuntime {
     await transcript.appendMessage({ role: "user", content: params.userText });
     await transcript.appendMessage({ role: "assistant", content: params.assistantText });
 
+    // The same turn text also lands in the trajectory store, memory summaries
+    // and skill candidates — mask it there too under `security.redactTranscripts`.
+    const mask = this.executionConfig?.redactTranscripts !== false ? redactSecrets : (text: string) => text;
+    const userText = mask(params.userText);
+    const assistantText = mask(params.assistantText);
+    const trajectorySummary = params.trajectorySummary === undefined ? undefined : mask(params.trajectorySummary);
+
     const trajectory = buildTrajectorySpan({
       id: randomUUID(),
       sessionId: params.sessionId,
@@ -1731,7 +1761,7 @@ export class StandaloneOperatorRuntime {
         {
           kind: "observation",
           source: "operator",
-          summary: params.userText,
+          summary: userText,
           ts: Date.now(),
         },
       ],
@@ -1739,19 +1769,19 @@ export class StandaloneOperatorRuntime {
         {
           kind: "action",
           tool: "assistant-response",
-          summary: params.assistantText,
+          summary: assistantText,
           ts: Date.now(),
         },
       ],
       outcome: {
         status: "success",
-        summary: params.trajectorySummary ?? params.assistantText,
+        summary: trajectorySummary ?? assistantText,
         reward: 1,
       },
     });
     await this.trajectories.add(trajectory);
 
-    const summaryText = params.trajectorySummary ?? params.assistantText;
+    const summaryText = trajectorySummary ?? assistantText;
     await this.memory.addItem({
       type: "session-summary",
       summary: summaryText,
@@ -1948,6 +1978,7 @@ export class StandaloneOperatorRuntime {
   setExecutionConfig(config?: OperatorCliExecutionConfig): void {
     this.executionConfig = config;
     this.backgroundTasks.executionService.setEnvPolicy(config?.subprocessEnv);
+    this.applyBackgroundOutputRedaction();
   }
 
   async getTranscript(

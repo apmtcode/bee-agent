@@ -545,9 +545,26 @@ unchecked items are queued. Keep this richer than you found it each run.
       `security.transcript-redacted` (counts only); `scrub()` +
       `security.transcripts.scrub { sessionId? }` RPC retroactively rewrites
       legacy transcripts atomically (0600, bad lines kept, idempotent).
-- [ ] Apply `redactSecrets` to CLI log output and background-task output files
-      (same default-on pattern); redact `recordTurn` trajectory observation
-      summaries (they still persist raw `userText`).
+- [x] **Background-output + turn-data redaction** (run 88) — task output is
+      masked on every read (`getOutput` / `background.tasks.output`, before
+      line slicing, even while running), on `writeOutput` (0600), and at rest
+      when sync/recover first sees a task completed/failed with its process
+      gone. Running tasks are never rewritten because the shell's `>>` fd would
+      lose later output. `security.redactBackgroundOutput: false` opts out.
+      `security.background.scrub { taskId? }` does a retroactive atomic scrub,
+      and `security.background-output-redacted` reports counts only.
+      `recordTurn` masks the trajectory observation/action/outcome summaries,
+      the memory session-summary and the skill-candidate summary under
+      `security.redactTranscripts`.
+- [ ] Apply `redactSecrets` to CLI log output (status line / verbose logs) and
+      to cancelled tasks once their pid is confirmed gone (currently left to
+      the explicit scrub).
+- [ ] **Streaming output redaction filter** (new idea, run 88): the launch
+      script still writes raw bytes to `output.log` until the task finishes.
+      Pipe the command through a tiny line-buffered masking filter, a
+      `node --eval` stub that reuses the `PREFIX_SUBSTRINGS` pre-check, so
+      secrets never hit disk at all. Multi-line PEM blocks need a small state
+      machine. Fall back to the at-rest scrub if node is unavailable.
 - [ ] Make `JsonlTranscriptStore.loadRecords` tolerate a corrupt line (skip +
       count) instead of throwing on the whole transcript.
 - [ ] **Secret handle vault** (new idea, run 86): instead of losing a secret
