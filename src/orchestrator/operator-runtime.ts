@@ -13,6 +13,7 @@ import {
   type OperatorHookResult,
   type OperatorMalwareScanner,
   OsvOverrideLedger,
+  type OsvOverrideEntry,
 } from "../cli/execution-policy.js";
 import { OsvMalwareChecker } from "../shared/package-malware.js";
 import { isLockfileMutatingCommand, LockfileGuard, type LockfileBatchScanner } from "../shared/lockfile-scan.js";
@@ -101,6 +102,9 @@ import type { DeviceCaptureInput } from "../capture/device-adapter.js";
 import type { OsObservationInput } from "../capture/os-observer.js";
 import type { CaptureRecordResult } from "../capture/recorder.js";
 import { LocalTrainingExporter, type CreateReviewedExportParams } from "../training/exporter.js";
+
+export type OsvOverrideListResult = { overrides: OsvOverrideEntry[]; count: number };
+export type OsvOverrideRevokeResult = { revoked: OsvOverrideEntry[]; count: number };
 
 export type StandaloneOperatorOptions = {
   rootDir: string;
@@ -424,6 +428,7 @@ export type OperatorRuntimeEventType =
   | "capture.os-recorded"
   | "security.malware-blocked"
   | "security.malware-override"
+  | "security.malware-override-revoked"
   | "security.lockfile-malware"
   | "security.subprocess-env-scrubbed";
 
@@ -462,7 +467,7 @@ export class StandaloneOperatorRuntime {
 
   constructor(private readonly options: StandaloneOperatorOptions) {
     this.events = new OperatorEventBus({ replayLimit: options.replayLimit ?? 200 });
-    this.osvOverrides = options.osvOverrides ?? new OsvOverrideLedger();
+    this.osvOverrides = options.osvOverrides ?? new OsvOverrideLedger({ filePath: path.join(options.rootDir, "osv-overrides.json") });
     this.lockfileGuard = options.lockfileGuard ?? new LockfileGuard();
     this.approvals = new InMemoryApprovalManager(new FileApprovalStore(path.join(options.rootDir, "approvals.json")));
     this.sessions = new FileSessionStore(path.join(options.rootDir, "sessions.json"));
@@ -621,6 +626,34 @@ export class StandaloneOperatorRuntime {
       },
     });
     return request;
+  }
+
+  /** Live `security.osvCheck: fail-ask` overrides (persisted in `osv-overrides.json`). */
+  listOsvOverrides(): OsvOverrideListResult {
+    const overrides = this.osvOverrides.list();
+    return { overrides, count: overrides.length };
+  }
+
+  /** Revoke one override (`key`) or every override (`all`). */
+  revokeOsvOverrides(params: { key?: string; all?: boolean; revokedBy?: string }): OsvOverrideRevokeResult {
+    let revoked: OsvOverrideEntry[];
+    if (params.all) {
+      revoked = this.osvOverrides.list();
+      this.osvOverrides.clear();
+    } else if (params.key) {
+      const entry = this.osvOverrides.revokeEntry(params.key);
+      revoked = entry ? [entry] : [];
+    } else {
+      throw new Error("security.osv.overrides.revoke requires key or all: true");
+    }
+    if (revoked.length > 0) {
+      this.events.publish({
+        type: "security.malware-override-revoked",
+        payload: { reason: "operator", ...(params.revokedBy ? { revokedBy: params.revokedBy } : {}), overrides: revoked },
+        ts: Date.now(),
+      });
+    }
+    return { revoked, count: revoked.length };
   }
 
   async listApprovals(sessionId?: string): Promise<ApprovalRequest[]> {
@@ -1164,6 +1197,20 @@ export class StandaloneOperatorRuntime {
             source: params.source,
             command: effectiveAction.command,
             packages: preToolUse.malwareScan.overridden,
+          },
+          ts: Date.now(),
+        });
+      }
+      if (preToolUse.malwareScan?.revokedOverrides?.length) {
+        // OSV now confirms malware for a package an operator once waved
+        // through: surface every command that ran under the override.
+        this.events.publish({
+          type: "security.malware-override-revoked",
+          payload: {
+            reason: "confirmed-malware",
+            ...(params.sessionId ? { sessionId: params.sessionId } : {}),
+            command: effectiveAction.command,
+            overrides: preToolUse.malwareScan.revokedOverrides,
           },
           ts: Date.now(),
         });

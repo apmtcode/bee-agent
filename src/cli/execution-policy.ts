@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import process from "node:process";
 import { promisify } from "node:util";
 import { describeBashRisks, validateBashCommand } from "../shared/bash-validation.js";
@@ -85,6 +87,12 @@ export type OperatorMalwareGateResult = {
   unchecked?: string[];
   /** Override keys granted by this call (the action was already approved). */
   overridden?: string[];
+  /**
+   * Overrides revoked because OSV now confirms the package as malware — with
+   * the provenance (session/command) of everything that ran under them, so
+   * those runs can be audited.
+   */
+  revokedOverrides?: OsvOverrideEntry[];
 };
 
 /** Ledger key for an OSV override: `ecosystem:name@version` (`@*` when unpinned). */
@@ -92,45 +100,170 @@ export function osvOverrideKey(pkg: Pick<PackageRef, "ecosystem" | "name" | "ver
   return `${pkg.ecosystem}:${pkg.name}@${pkg.version ?? "*"}`;
 }
 
+/** Who/what an override was granted for — kept so a later revocation can be audited. */
+export type OsvOverrideProvenance = {
+  sessionId?: string;
+  /** The (hook-rewritten) command that was approved to run unchecked. */
+  command?: string;
+};
+
+export type OsvOverrideEntry = {
+  key: string;
+  grantedAt: number;
+  expiresAt: number;
+  /** Most recent commands (bounded) that ran under this override. */
+  uses: Array<OsvOverrideProvenance & { at: number }>;
+};
+
+type OsvOverrideFileShape = { version: 1; overrides: OsvOverrideEntry[] };
+
+const MAX_OVERRIDE_USES = 20;
+
 /**
  * Remembers an operator's conscious "proceed although OSV could not check"
  * per package so the same package is not re-asked within the TTL. Only ever
- * covers *unknown* verdicts — confirmed malware ignores the ledger.
+ * covers *unknown* verdicts — confirmed malware ignores the ledger (and
+ * revokes any override it finds, see `applyOsvCheckMode`).
+ *
+ * With `filePath` the ledger is persisted (atomic write, mode 0600) so
+ * overrides survive a runtime restart; expired or malformed entries are
+ * dropped on load, so the TTL is enforced across restarts too.
  */
 export class OsvOverrideLedger {
-  private readonly entries = new Map<string, number>();
+  private readonly entries = new Map<string, OsvOverrideEntry>();
   private readonly ttlMs: number;
   private readonly now: () => number;
+  private readonly filePath?: string;
 
-  constructor(options: { ttlMs?: number; now?: () => number } = {}) {
+  constructor(options: { ttlMs?: number; now?: () => number; filePath?: string } = {}) {
     this.ttlMs = options.ttlMs ?? 24 * 60 * 60 * 1000;
     this.now = options.now ?? Date.now;
+    if (options.filePath) {
+      this.filePath = options.filePath;
+      this.load();
+    }
   }
 
-  grant(keys: Iterable<string>): void {
-    const expiresAt = this.now() + this.ttlMs;
-    for (const key of keys) this.entries.set(key, expiresAt);
+  grant(keys: Iterable<string>, provenance: OsvOverrideProvenance = {}): void {
+    const at = this.now();
+    const expiresAt = at + this.ttlMs;
+    for (const key of keys) {
+      const use = { ...cleanProvenance(provenance), at };
+      this.entries.set(key, { key, grantedAt: at, expiresAt, uses: [use] });
+    }
+    this.persist();
+  }
+
+  /** Record that a command ran under an existing live override (provenance for audits). */
+  recordUse(keys: Iterable<string>, provenance: OsvOverrideProvenance = {}): void {
+    const at = this.now();
+    let changed = false;
+    for (const key of keys) {
+      const entry = this.live(key);
+      if (!entry) continue;
+      entry.uses = [...entry.uses, { ...cleanProvenance(provenance), at }].slice(-MAX_OVERRIDE_USES);
+      changed = true;
+    }
+    if (changed) this.persist();
   }
 
   has(key: string): boolean {
-    const expiresAt = this.entries.get(key);
-    if (expiresAt === undefined) return false;
-    if (expiresAt <= this.now()) {
-      this.entries.delete(key);
-      return false;
-    }
-    return true;
+    return this.live(key) !== undefined;
+  }
+
+  get(key: string): OsvOverrideEntry | undefined {
+    const entry = this.live(key);
+    return entry ? cloneEntry(entry) : undefined;
   }
 
   /** Live overrides, soonest-expiring first. */
-  list(): Array<{ key: string; expiresAt: number }> {
-    const live = [...this.entries.keys()].filter((key) => this.has(key));
-    return live.map((key) => ({ key, expiresAt: this.entries.get(key)! })).sort((a, b) => a.expiresAt - b.expiresAt);
+  list(): Array<{ key: string; expiresAt: number; grantedAt: number; uses: OsvOverrideEntry["uses"] }> {
+    const live = [...this.entries.keys()].map((key) => this.live(key)).filter((e): e is OsvOverrideEntry => e !== undefined);
+    return live.map(cloneEntry).sort((a, b) => a.expiresAt - b.expiresAt);
+  }
+
+  /** Remove an override; returns the removed entry (with its provenance) or undefined. */
+  revokeEntry(key: string): OsvOverrideEntry | undefined {
+    const entry = this.entries.get(key);
+    if (!entry) return undefined;
+    this.entries.delete(key);
+    this.persist();
+    return cloneEntry(entry);
   }
 
   revoke(key: string): boolean {
-    return this.entries.delete(key);
+    return this.revokeEntry(key) !== undefined;
   }
+
+  /** Remove every override; returns how many were live. */
+  clear(): number {
+    const count = this.list().length;
+    this.entries.clear();
+    this.persist();
+    return count;
+  }
+
+  private live(key: string): OsvOverrideEntry | undefined {
+    const entry = this.entries.get(key);
+    if (!entry) return undefined;
+    if (entry.expiresAt <= this.now()) {
+      this.entries.delete(key);
+      return undefined;
+    }
+    return entry;
+  }
+
+  private load(): void {
+    if (!this.filePath) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(fs.readFileSync(this.filePath, "utf8"));
+    } catch {
+      return; // missing or corrupt → start empty (fail-safe: no override survives)
+    }
+    const overrides = (parsed as Partial<OsvOverrideFileShape> | null)?.overrides;
+    if (!Array.isArray(overrides)) return;
+    const now = this.now();
+    for (const raw of overrides) {
+      const entry = parseEntry(raw);
+      if (entry && entry.expiresAt > now) this.entries.set(entry.key, entry);
+    }
+  }
+
+  private persist(): void {
+    if (!this.filePath) return;
+    const body: OsvOverrideFileShape = { version: 1, overrides: this.list() };
+    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+    const tmp = `${this.filePath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, `${JSON.stringify(body, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmp, this.filePath);
+  }
+}
+
+function cleanProvenance(p: OsvOverrideProvenance): OsvOverrideProvenance {
+  return {
+    ...(typeof p.sessionId === "string" && p.sessionId ? { sessionId: p.sessionId } : {}),
+    ...(typeof p.command === "string" && p.command ? { command: p.command.slice(0, 500) } : {}),
+  };
+}
+
+function cloneEntry(entry: OsvOverrideEntry): OsvOverrideEntry {
+  return { key: entry.key, grantedAt: entry.grantedAt, expiresAt: entry.expiresAt, uses: entry.uses.map((u) => ({ ...u })) };
+}
+
+function parseEntry(raw: unknown): OsvOverrideEntry | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.key !== "string" || !/^[^:]+:.+@.+$/.test(r.key)) return undefined;
+  if (typeof r.expiresAt !== "number" || !Number.isFinite(r.expiresAt)) return undefined;
+  const grantedAt = typeof r.grantedAt === "number" && Number.isFinite(r.grantedAt) ? r.grantedAt : r.expiresAt;
+  const uses = Array.isArray(r.uses)
+    ? r.uses
+        .filter((u): u is Record<string, unknown> => !!u && typeof u === "object")
+        .map((u) => ({ ...cleanProvenance(u as OsvOverrideProvenance), at: typeof u.at === "number" ? u.at : grantedAt }))
+        .slice(-MAX_OVERRIDE_USES)
+    : [];
+  return { key: r.key, grantedAt, expiresAt: r.expiresAt, uses };
 }
 
 export type OsvGateOptions = {
@@ -138,6 +271,8 @@ export type OsvGateOptions = {
   approved?: boolean;
   /** Override ledger consulted (and, when `approved`, written) in `fail-ask` mode. */
   overrides?: OsvOverrideLedger;
+  /** Recorded on the ledger entries this call grants or uses. */
+  provenance?: OsvOverrideProvenance;
 };
 
 /**
@@ -152,6 +287,18 @@ export function applyOsvCheckMode(
 ): OperatorMalwareGateResult {
   const malware = report.verdicts.filter((v): v is Extract<MalwareVerdict, { status: "malware" }> => v.status === "malware");
   const unknown = report.verdicts.filter((v): v is Extract<MalwareVerdict, { status: "unknown" }> => v.status === "unknown");
+  // A package an operator once waved through as "unverifiable" is now
+  // confirmed malware: the override must not outlive that verdict.
+  const revokedOverrides: OsvOverrideEntry[] = [];
+  if (options.overrides) {
+    for (const v of malware) {
+      for (const key of new Set([osvOverrideKey(v.package), osvOverrideKey({ ecosystem: v.package.ecosystem, name: v.package.name })])) {
+        const revoked = options.overrides.revokeEntry(key);
+        if (revoked) revokedOverrides.push(revoked);
+      }
+    }
+  }
+  const revokedPart = revokedOverrides.length > 0 ? { revokedOverrides } : {};
   const lines: string[] = [];
   if (malware.length > 0 && report.message) {
     lines.push(...report.message.split("\n").filter((line) => !line.startsWith("BLOCKED: Could not verify")));
@@ -162,16 +309,17 @@ export function applyOsvCheckMode(
     }
   }
   if (lines.length > 0) {
-    return { mode, blocked: true, report, message: lines.join("\n") };
+    return { mode, blocked: true, report, message: lines.join("\n"), ...revokedPart };
   }
   if (mode === "fail-ask" && unknown.length > 0) {
     const keys = [...new Set(unknown.map((v) => osvOverrideKey(v.package)))];
     const pending = keys.filter((key) => !options.overrides?.has(key));
     if (pending.length === 0) {
+      options.overrides?.recordUse(keys, options.provenance);
       return { mode, blocked: false, report, unchecked: keys, message: `OSV malware check unavailable for ${keys.join(", ")}; proceeding on a prior operator override.` };
     }
     if (options.approved) {
-      options.overrides?.grant(pending);
+      options.overrides?.grant(pending, options.provenance);
       return { mode, blocked: false, report, unchecked: keys, overridden: pending, message: `OSV malware check unavailable for ${pending.join(", ")}; proceeding on operator approval (override recorded).` };
     }
     const detail = unknown
@@ -439,7 +587,11 @@ export async function runOperatorPreToolUseHooks(params: {
         additionalContext = additionalContext ? `${additionalContext}\n${malwareScan.message}` : malwareScan.message;
       }
     } else if (report.verdicts.length > 0) {
-      malwareScan = applyOsvCheckMode(report, osvMode, { approved, ...(params.osvOverrides ? { overrides: params.osvOverrides } : {}) });
+      malwareScan = applyOsvCheckMode(report, osvMode, {
+        approved,
+        ...(params.osvOverrides ? { overrides: params.osvOverrides } : {}),
+        provenance: { ...(action.sessionId ? { sessionId: action.sessionId } : {}), command: action.command },
+      });
       if (malwareScan.approvalRequired) {
         outcome = "request-approval";
         reason = reason ? `${reason}\n${malwareScan.message}` : malwareScan.message;

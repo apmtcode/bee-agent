@@ -6,6 +6,47 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-10 (run 84, local): persistent OSV overrides with provenance + auto-revoke on confirmed malware
+
+**Audited:** the `security.osvCheck: fail-ask` override path (run 78) against
+two open ROADMAP items. `OsvOverrideLedger` was in-memory only, so a restart
+silently dropped every operator decision (and re-asked), there was no way to
+list or revoke an override, and an override granted while OSV was unreachable
+kept covering a package even after OSV later confirmed it as `MAL-*`. Nothing
+recorded which commands had run under an override.
+
+**Changed (additive):**
+- `execution-policy.ts`: `OsvOverrideLedger({ filePath })` persists entries
+  `{ key, grantedAt, expiresAt, uses[] }` atomically (mode 0600); load drops
+  expired, malformed, or corrupt data (an unreadable file means no override
+  survives). New `grant(keys, provenance)`, `recordUse`, `get`, `revokeEntry`,
+  `clear`; `uses` is capped at 20.
+- `applyOsvCheckMode`: a malware verdict revokes the matching pinned *and*
+  unpinned override and returns `revokedOverrides` (with provenance). Approved
+  grants and later runs under an override record `{ sessionId, command }`.
+- Runtime: the ledger defaults to `<rootDir>/osv-overrides.json`;
+  `listOsvOverrides()` and `revokeOsvOverrides({ key | all, revokedBy })`; new
+  event `security.malware-override-revoked` (`reason: confirmed-malware |
+  operator`).
+- RPCs `security.osv.overrides.list` and `security.osv.overrides.revoke` were
+  added to the typed result map. An unknown key returns not-found; a request
+  with neither `key` nor `all` returns invalid-request. New types are exported
+  from `src/index.ts`.
+
+**Tests:** new `src/cli/osv-override-ledger.test.ts` (6): restart persistence +
+0600 + TTL on reload; corrupt/malformed files; malware auto-revoke with
+provenance; grant/use provenance; runtime restart + list/revoke RPCs + event;
+end-to-end `authorizeCommandExecution` revoking an override on `MAL-*`.
+`npm run build` ✅, `tsc -p tsconfig.src.json` ✅, `npm test` ✅ **1086/1086**
+(112 files). Full tsc unchanged at 71 (pre-existing, test files only).
+
+**New idea (ROADMAP):** *Override re-verification sweep*: periodically re-check
+every live override against OSV once it is reachable again. Auto-revoke the
+ones now confirmed malware and retire the ones that now verify clean, so the
+ledger shrinks to empty instead of waiting out the 24h TTL.
+
+---
+
 ## 2026-12-09 (run 83, local): gate strength in the promotion record — does the promoted model's safety gate actually work?
 
 **Audited:** the movement promotion path (`promotion.ts`) after run 81 added

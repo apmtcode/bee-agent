@@ -47,6 +47,10 @@ export {
   type OperatorPreToolUseHookParsedOutput,
   type OperatorPreToolUseHookResult,
   type OperatorPreToolUsePermissionDecision,
+  OsvOverrideLedger,
+  osvOverrideKey,
+  type OsvOverrideEntry,
+  type OsvOverrideProvenance,
 } from "./cli/execution-policy.js";
 export {
   discoverPromptContext,
@@ -387,6 +391,8 @@ export {
   type SessionLifecycleEventType,
   type StandaloneOperatorOptions,
   type TeammateStatus,
+  type OsvOverrideListResult,
+  type OsvOverrideRevokeResult,
 } from "./orchestrator/operator-runtime.js";
 export {
   containsSecrets,

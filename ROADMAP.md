@@ -84,13 +84,24 @@ unchecked items are queued. Keep this richer than you found it each run.
       `uncheckedPackages`), `MAL-*` stays a hard deny; approved reruns write
       `OsvOverrideLedger` (`ecosystem:name@version`, 24h TTL) so the package
       is not re-asked; `security.malware-override` event.
-- [ ] **Override provenance in OSV re-checks** (new idea, run 78): when a later
-      scan of an overridden package succeeds and reports `MAL-*`, revoke the
-      override, publish `security.malware-override-revoked`, and flag every
-      command that ran under it in the session transcript for audit.
-- [ ] Persist `OsvOverrideLedger` next to `approvals.json` so overrides
-      survive a runtime restart (TTL still enforced on load), and expose
-      `security.osv.overrides.list/revoke` RPCs.
+- [x] **Override provenance in OSV re-checks** (run 84) — ledger entries carry
+      `grantedAt` + bounded `uses[] {sessionId, command, at}`; a `MAL-*`
+      verdict revokes the matching pinned/unpinned override
+      (`gate.revokedOverrides`) and the runtime publishes
+      `security.malware-override-revoked { reason: "confirmed-malware", overrides }`.
+- [ ] **Transcript audit flags for revoked overrides** (follow-up, run 84):
+      append a system note to each session in `revokedOverrides[].uses`
+      ("command X ran under an override for a package now confirmed malware")
+      and surface it in `sessions.get`.
+- [x] Persist `OsvOverrideLedger` (run 84) — `<rootDir>/osv-overrides.json`
+      (atomic, 0600; expired/malformed entries dropped on load, corrupt file →
+      empty) + `security.osv.overrides.list` / `.revoke { key | all, revokedBy }`
+      RPCs (operator revokes publish `reason: "operator"`).
+- [ ] **Override re-verification sweep** (new idea, run 84): a cron-style job
+      that re-queries OSV for every live override once the network is back
+      (`checkPackagesBatched`), auto-revoking confirmed malware and *retiring*
+      overrides whose package now verifies clean (the override is no longer
+      needed), so the ledger trends to empty instead of waiting for TTL.
 - [x] **Lockfile-diff malware scan** (run 80) — `shared/lockfile-scan.ts`:
       dependency-free parsers for package-lock v1/v2/v3 + npm-shrinkwrap,
       pnpm-lock v5/v6/v9, yarn.lock classic/berry, uv.lock, poetry.lock and

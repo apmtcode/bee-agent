@@ -176,6 +176,8 @@ export interface ControlPlaneResultMap {
   "runs.list": Awaited<ReturnType<StandaloneOperatorRuntime["listRuns"]>>;
   "transcript.get": Awaited<ReturnType<StandaloneOperatorRuntime["getTranscript"]>>;
   "approvals.list": Awaited<ReturnType<StandaloneOperatorRuntime["listApprovals"]>>;
+  "security.osv.overrides.list": ReturnType<StandaloneOperatorRuntime["listOsvOverrides"]>;
+  "security.osv.overrides.revoke": ReturnType<StandaloneOperatorRuntime["revokeOsvOverrides"]>;
   "approvals.resolve": NonNullable<Awaited<ReturnType<StandaloneOperatorRuntime["resolveApproval"]>>>;
   "sessions.bootstrap": SessionBootstrapResult;
   "plans.get": NonNullable<Awaited<ReturnType<StandaloneOperatorRuntime["getPlan"]>>>;
@@ -1180,6 +1182,18 @@ export class OperatorControlPlaneServer {
           const sessionId = getString(request.params, "sessionId");
           const transcript = await this.options.runtime.getTranscript(sessionId, getTranscriptReadOptions(request.params));
           return ok(transcript);
+        }
+        case "security.osv.overrides.list":
+          return ok(this.options.runtime.listOsvOverrides());
+        case "security.osv.overrides.revoke": {
+          const key = getOptionalString(request.params, "key");
+          const all = getOptionalBoolean(request.params, "all") ?? false;
+          if (!key && !all) {
+            return invalidRequest("security.osv.overrides.revoke requires key or all: true");
+          }
+          const revokedBy = getOptionalString(request.params, "revokedBy");
+          const result = this.options.runtime.revokeOsvOverrides({ ...(key ? { key } : {}), all, ...(revokedBy ? { revokedBy } : {}) });
+          return !all && result.count === 0 ? notFound(`unknown OSV override: ${key}`) : ok(result);
         }
         case "approvals.list":
           return ok(await this.options.runtime.listApprovals(getOptionalString(request.params, "sessionId")));
