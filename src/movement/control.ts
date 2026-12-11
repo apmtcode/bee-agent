@@ -17,7 +17,7 @@ import {
   type AuditTailResult,
   type AuditTrailVerification,
 } from "./audit-guard.js";
-import type { MovementEpisode, MovementEvent } from "./events.js";
+import type { MovementEpisode, MovementEvent, Point } from "./events.js";
 import { GovernorViolationError, type GovernorStats, type ScreenRegion } from "./governor.js";
 import {
   fitPlausibilityProfile,
@@ -73,6 +73,7 @@ import {
   assessGateDrift,
   classifyLiveOutcome,
   emptyGateDriftLedger,
+  liveRefusalVectors,
   markGateDriftAlert,
   parseGateDriftLedger,
   type GateDriftLedger,
@@ -620,6 +621,14 @@ export class MovementControlService {
         if (previousEntry) previous = entryToPreviousPlan(previousEntry);
       }
     }
+    // Drift-region capture: refused live requests steer which coverage gaps get planned first.
+    let liveRefusals: ReturnType<typeof liveRefusalVectors> | undefined;
+    if (coverage && record && modelName !== undefined && optionalBoolean(params, "liveRefusals") !== false) {
+      const name = validModelName(this.store, modelName);
+      liveRefusals = await this.withGateDriftLock(name, async () =>
+        liveRefusalVectors(await this.loadGateDriftLedger(name, record!), coverage.map((m) => m.label)),
+      );
+    }
     const plan = planDemonstrations(datasets, record, {
       folds,
       minPerFold: optionalPositive(params, "minPerFold"),
@@ -629,6 +638,7 @@ export class MovementControlService {
       ...(coverage ? { coverage } : {}),
       ...(maxCoverageGaps !== undefined ? { maxCoverageGaps } : {}),
       ...(previous ? { previous } : {}),
+      ...(liveRefusals && liveRefusals.length > 0 ? { liveRefusals } : {}),
     });
     if (!useHistory || !history || !record || modelName === undefined) return plan;
     const now = (this.options.now ?? (() => new Date()))();
@@ -1035,6 +1045,7 @@ export class MovementControlService {
     name: string,
     label: string,
     confidence: MovementConfidence,
+    request?: { start?: Point; end?: Point },
   ): Promise<GateDriftReport | undefined> {
     if (this.options.trackGateDrift === false || !confidence.supported) return undefined;
     try {
@@ -1043,7 +1054,7 @@ export class MovementControlService {
         const gate = record?.gate;
         if (!record || !gate?.perLabel[label]) return undefined;
         const at = (this.options.now?.() ?? new Date()).toISOString();
-        const outcome = classifyLiveOutcome(confidence, gate.thresholds, at);
+        const outcome = classifyLiveOutcome(confidence, gate.thresholds, at, request);
         if (!outcome) return undefined;
         const ledger = await this.loadGateDriftLedger(name, record);
         appendGateOutcome(ledger, label, outcome, this.options.gateDrift);
@@ -1132,7 +1143,7 @@ export class MovementControlService {
       ...(maxExtrapolation !== undefined ? { maxExtrapolation } : {}),
       ...(maxNovelty !== undefined ? { maxNovelty } : {}),
     });
-    const gateDrift = await this.trackGateOutcome(name, label, confidence);
+    const gateDrift = await this.trackGateOutcome(name, label, confidence, request);
     return { name, model, episode, confidence, ...(gateDrift ? { gateDrift } : {}) };
   }
 

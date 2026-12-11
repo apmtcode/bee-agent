@@ -1355,6 +1355,8 @@ export type {
   DemonstrationPlanReason,
   LabelDemonstrationPlan,
   LabelLearningCurveSummary,
+  LiveRefusalPlacement,
+  LiveRefusalsForLabel,
   PlannedCoverageGap,
   PlannedRecordCall,
   PreviousLabelPlan,
@@ -1461,6 +1463,7 @@ export {
   binomialUpperTail,
   classifyLiveOutcome,
   emptyGateDriftLedger,
+  liveRefusalVectors,
   markGateDriftAlert,
   parseGateDriftLedger,
 } from "./movement/gate-drift.js";
@@ -1471,6 +1474,7 @@ export type {
   GateDriftOutcome,
   GateDriftReport,
   GateDriftVerdict,
+  LiveRefusalVector,
 } from "./movement/gate-drift.js";
 export type {
   LearningCurveAnalysis,

@@ -6,6 +6,51 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-11 (run 87, local): drift-region capture — plan demonstrations where users were refused
+
+**Audited:** the path from a live gate refusal to a recording prompt. Run 85
+detected *that* live traffic drifted and suggested
+`movement.plan { coverage: true }`, but the planner ranked coverage gaps purely
+by the synthetic grid sweep. The refused requests themselves were thrown away,
+so with `maxCoverageGaps` small the plan could ask for drags in a region nobody
+uses while the region users actually asked for went unplanned.
+
+**Changed (additive):**
+- `movement/gate-drift.ts`: `GateDriftOutcome.request?: {dx, dy}` is stored on
+  refused outcomes when the request had both start and end.
+  `classifyLiveOutcome(..., request?)` and the parser keep or drop it
+  defensively. New `liveRefusalVectors(ledger, labels?)`.
+- `movement/plan.ts`: new `DemonstrationPlanOptions.liveRefusals`. Coverage
+  gaps containing refused requests are planned first (most refusals first,
+  map rank breaks ties), so they win the `maxCoverageGaps` slots. Each
+  planned gap carries `liveRefusals` and a prompt suffix ("— 4 live requests
+  refused here"). Each label gets `liveRefusals { total, inPlannedGaps,
+  inUnplannedGaps, outsideGaps }`. `describePlan` flags refusals that fall
+  outside every mapped gap, meaning the sweep is blind to them.
+- `movement/control.ts`: `generate`/`replay` pass the request into the ledger.
+  `movement.plan { model, coverage: true }` reads the current promotion's
+  ledger under the per-model drift lock (opt out with `liveRefusals: false`).
+  New exports were added to `src/index.ts`.
+
+**Tests:** new `movement/drift-region.test.ts` (5 tests):
+- Vector capture on refused outcomes only, plus defensive parsing.
+- `liveRefusalVectors` filtering.
+- Planner reordering, tie-breaking, placement counts, the off-map message,
+  and record-call prompts.
+- Refusals that hit no gap keep map rank.
+- End-to-end: 4 live refusals in a lower-ranked gap move it to the single
+  planned slot, and `liveRefusals: false` restores the sweep ranking.
+
+Results: `npm run build` ✅, `tsc -p tsconfig.src.json` ✅, `npm test` ✅
+**1103/1103** (115 files). The full tsc count is unchanged at 71 (test files
+only, pre-existing).
+
+**New idea (ROADMAP):** *Refusal-seeded gaps*. When refusals land outside
+every mapped gap, cluster them into synthetic `source: "live"` gaps and plan
+them like sweep gaps, so every refusal becomes a concrete record call.
+
+---
+
 ## 2026-12-11 (run 86, local): secrets no longer land in session transcripts
 
 **Audited:** where `redactSecrets` (run 18, hermes port) was applied. It

@@ -1,4 +1,5 @@
 import type { MovementConfidence } from "./confidence.js";
+import type { Point } from "./events.js";
 import { gateRefusalReasons, type GateRefusalReason, type GateThresholds, type PromotionGateSummary } from "./gate-strength.js";
 
 /**
@@ -39,7 +40,16 @@ export type GateDriftOutcome = {
   at: string;
   refused: boolean;
   reasons: GateRefusalReason[];
+  /**
+   * Refused outcomes only: the requested drag (end − start, px) when the
+   * request carried both points. Lets `movement.plan { coverage: true }`
+   * prioritise coverage gaps where users were actually refused.
+   */
+  request?: { dx: number; dy: number };
 };
+
+/** A refused live request's drag vector (end − start, px). */
+export type LiveRefusalVector = { dx: number; dy: number };
 
 export type GateDriftLabelWindow = {
   outcomes: GateDriftOutcome[];
@@ -136,9 +146,14 @@ export function parseGateDriftLedger(data: unknown, model: string): GateDriftLed
   const labels: Record<string, GateDriftLabelWindow> = {};
   for (const [label, w] of Object.entries(d.labels)) {
     if (!w || !Array.isArray(w.outcomes)) continue;
-    const outcomes = w.outcomes.filter(
-      (o): o is GateDriftOutcome => !!o && typeof o.at === "string" && typeof o.refused === "boolean" && Array.isArray(o.reasons),
-    );
+    const outcomes = w.outcomes
+      .filter(
+        (o): o is GateDriftOutcome => !!o && typeof o.at === "string" && typeof o.refused === "boolean" && Array.isArray(o.reasons),
+      )
+      .map((o) => {
+        const { request, ...rest } = o;
+        return o.refused && isVector(request) ? { ...rest, request: { dx: request.dx, dy: request.dy } } : rest;
+      });
     labels[label] = { outcomes, ...(typeof w.alertedAt === "string" ? { alertedAt: w.alertedAt } : {}) };
   }
   return { version: 1, model, promotionCreatedAt: d.promotionCreatedAt, labels };
@@ -152,6 +167,7 @@ export function classifyLiveOutcome(
   confidence: MovementConfidence,
   thresholds: GateThresholds,
   at: string,
+  request?: { start?: Point; end?: Point },
 ): GateDriftOutcome | undefined {
   const u = confidence.uncertainty;
   if (!confidence.supported || !u) return undefined;
@@ -164,7 +180,32 @@ export function classifyLiveOutcome(
     },
     thresholds,
   );
-  return { at, refused: reasons.length > 0, reasons };
+  const refused = reasons.length > 0;
+  const vector =
+    refused && request?.start && request.end
+      ? { dx: request.end.x - request.start.x, dy: request.end.y - request.start.y }
+      : undefined;
+  return { at, refused, reasons, ...(vector && isVector(vector) ? { request: vector } : {}) };
+}
+
+function isVector(v: unknown): v is LiveRefusalVector {
+  if (typeof v !== "object" || v === null) return false;
+  const { dx, dy } = v as { dx?: unknown; dy?: unknown };
+  return typeof dx === "number" && typeof dy === "number" && Number.isFinite(dx) && Number.isFinite(dy);
+}
+
+/**
+ * Drag vectors of the refused live requests in each label's window (labels
+ * with none are omitted). Feed to `planDemonstrations({ liveRefusals })`.
+ */
+export function liveRefusalVectors(ledger: GateDriftLedger, labels?: readonly string[]): Array<{ label: string; vectors: LiveRefusalVector[] }> {
+  const out: Array<{ label: string; vectors: LiveRefusalVector[] }> = [];
+  for (const label of Object.keys(ledger.labels).sort()) {
+    if (labels && !labels.includes(label)) continue;
+    const vectors = ledger.labels[label]!.outcomes.flatMap((o) => (o.refused && o.request ? [o.request] : []));
+    if (vectors.length > 0) out.push({ label, vectors });
+  }
+  return out;
 }
 
 /** Append an outcome to `label`'s window (mutates and returns the ledger), keeping the last `windowSize`. */

@@ -919,11 +919,21 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
 - [ ] **Publish `movement.gate.drift` on the runtime event bus**: wire the
       service's `onGateDrift` in the server/runtime so drift reaches
       notifications and the transcript (follow-up, run 85).
-- [ ] **Drift-region capture** (new idea, run 85): store the *requests*
-      (start/end) of refused live outcomes in the drift window, and have
-      `movement.plan { coverage: true }` prioritise coverage gaps that
-      contain them — plan demonstrations for where users actually asked,
-      not just where the grid sweep found holes.
+- [x] **Drift-region capture** (run 87): refused live outcomes store their
+      drag vector (`request: {dx, dy}`) in the gate-drift window;
+      `movement.plan { coverage: true }` loads them (`liveRefusalVectors`),
+      plans gaps containing refusals first (`gap.liveRefusals`, prompt
+      suffix), and reports `label.liveRefusals { total, inPlannedGaps,
+      inUnplannedGaps, outsideGaps }`; `liveRefusals: false` opts out.
+- [ ] **Refusal-seeded gaps** (new idea, run 87): when `outsideGaps > 0`
+      (users refused where the grid sweep sees no hole — off-grid distances or
+      sub-bin regions), cluster those vectors (circular-mean direction ×
+      log-distance) into synthetic `CoverageGap`s with `source: "live"` and
+      plan them like map gaps, so every refusal a user hit becomes a concrete
+      record call even when the sweep can't see it.
+- [ ] **Refusal-vector retention policy**: the gate-drift window now holds
+      request geometry (not raw events); include it in consent purges and
+      `prune` so a revoked grant also clears the refused-request vectors.
 - [ ] GRU/sequence model over raw event streams (MLX export via
       `src/training`) for labels whose timing, not just path, is non-linear.
 - [ ] **Per-sample uncertainty**: keep the ridge residual covariance per head

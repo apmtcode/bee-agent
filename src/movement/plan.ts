@@ -1,5 +1,5 @@
 import type { CoverageGap, MovementCoverageMap } from "./coverage-map.js";
-import { gapRegionsOverlap, verifyGapClosure, type GapClosureReport, type PriorCoverageGap } from "./gap-closure.js";
+import { gapRegionsOverlap, inGapRegion, verifyGapClosure, type GapClosureReport, type PriorCoverageGap } from "./gap-closure.js";
 import type { GestureQuota } from "./gesture-counter.js";
 import type { LearningCurveAnalysis, LearningCurveVerdict } from "./learning-curve.js";
 import type { MovementCandidateScore, MovementPromotionRecord } from "./promotion.js";
@@ -80,6 +80,27 @@ export type DemonstrationPlanOptions = {
    * to `advice: "try-another-kind"`, and overlapping gaps are not re-requested.
    */
   previous?: readonly PreviousLabelPlan[];
+  /**
+   * Drag vectors (end − start, px) of live requests the confidence gate
+   * refused, per label (`liveRefusalVectors` over the gate-drift ledger).
+   * With `coverage`, gaps containing refused requests are planned first
+   * (most refusals first), so demonstrations go where users actually asked.
+   */
+  liveRefusals?: readonly LiveRefusalsForLabel[];
+};
+
+export type LiveRefusalsForLabel = { label: string; vectors: readonly { dx: number; dy: number }[] };
+
+/** Where a label's refused live requests fall relative to its coverage map. */
+export type LiveRefusalPlacement = {
+  /** Refused live requests with a drag vector. */
+  total: number;
+  /** Inside a gap this plan asks demonstrations for. */
+  inPlannedGaps: number;
+  /** Inside a map gap that was not planned (maxCoverageGaps, or escalated as stuck). */
+  inUnplannedGaps: number;
+  /** In no gap of the map: the sweep calls the region covered (or it lies off the grid). */
+  outsideGaps: number;
 };
 
 /** The parts of a previous label plan gap-closure verification needs. */
@@ -103,6 +124,8 @@ export type PlannedCoverageGap = {
   worstSeverity: number;
   /** Uncovered grid cells when planned (baseline for gap-closure verification). */
   cells: number;
+  /** Refused live requests inside this gap (present with `liveRefusals`). */
+  liveRefusals?: number;
   /** Human prompt, e.g. `3 "drag" drags toward ~90° (±45°), 283–1131 px`. */
   prompt: string;
 };
@@ -146,6 +169,8 @@ export type LabelDemonstrationPlan = {
   coveredFraction?: number;
   /** Fate of the previous plan's gaps under the new coverage map (with `previous` + `coverage`). */
   gapClosure?: GapClosureReport;
+  /** Placement of refused live requests (with `coverage` + `liveRefusals`). */
+  liveRefusals?: LiveRefusalPlacement;
 };
 
 export type PlannedRecordCall = {
@@ -258,13 +283,32 @@ export function planDemonstrations(
       if (gapClosure.escalate) advice = "try-another-kind";
     }
     let coverageGaps: PlannedCoverageGap[] | undefined;
+    let liveRefusals: LiveRefusalPlacement | undefined;
     if (map?.supported) {
       // Escalated regions resisted their demonstrations: asking for the same drags again would loop.
       const stuck = gapClosure?.verdicts.filter((v) => v.escalate) ?? [];
-      coverageGaps = map.gaps
+      const refusedAt = (options.liveRefusals?.find((r) => r.label === label)?.vectors ?? []).flatMap(toPolar);
+      const hits = (g: CoverageGap) => refusedAt.filter((p) => inGapRegion(g, p.directionDeg, p.distancePx)).length;
+      const open = map.gaps
         .filter((g) => !stuck.some((v) => gapRegionsOverlap(v, g)))
-        .slice(0, maxCoverageGaps)
-        .map(toPlannedGap);
+        .map((gap, rank) => ({ gap, rank, hits: hits(gap) }));
+      // Gaps where users were actually refused come first (stable: map rank breaks ties).
+      if (refusedAt.length > 0) open.sort((a, b) => b.hits - a.hits || a.rank - b.rank);
+      const chosen = open.slice(0, maxCoverageGaps);
+      coverageGaps = chosen.map(({ gap, hits: n }) => toPlannedGap(gap, refusedAt.length > 0 ? n : undefined));
+      if (refusedAt.length > 0) {
+        const inAny = (p: { directionDeg: number; distancePx: number }, gaps: readonly CoverageGap[]) =>
+          gaps.some((g) => inGapRegion(g, p.directionDeg, p.distancePx));
+        const plannedGaps = chosen.map((c) => c.gap);
+        const inPlannedGaps = refusedAt.filter((p) => inAny(p, plannedGaps)).length;
+        const inMap = refusedAt.filter((p) => inAny(p, map.gaps)).length;
+        liveRefusals = {
+          total: refusedAt.length,
+          inPlannedGaps,
+          inUnplannedGaps: inMap - inPlannedGaps,
+          outsideGaps: refusedAt.length - inMap,
+        };
+      }
       const gapDemos = coverageGaps.reduce((n, g) => n + g.demonstrations, 0);
       if (gapDemos > 0) {
         // Gap demonstrations are new data in specific regions: they add to what is stored,
@@ -311,6 +355,7 @@ export function planDemonstrations(
       ...(coverageGaps ? { coverageGaps } : {}),
       ...(map?.supported ? { coveredFraction: map.coveredFraction } : {}),
       ...(gapClosure ? { gapClosure } : {}),
+      ...(liveRefusals ? { liveRefusals } : {}),
     });
   }
 
@@ -365,13 +410,20 @@ export function describePlan(plan: DemonstrationPlan): string {
       return `${l.label} ${g.closed} closed / ${g.shrunk} shrunk / ${g.open} open${esc}`;
     });
   const closed = closure.length > 0 ? ` Previous gaps: ${closure.join("; ")}.` : "";
+  const blind = plan.labels
+    .filter((l) => l.liveRefusals && l.liveRefusals.outsideGaps > 0)
+    .map((l) => `${l.label} ${l.liveRefusals!.outsideGaps}/${l.liveRefusals!.total}`);
+  const offMap =
+    blind.length > 0
+      ? ` Live refusals outside every mapped gap (${blind.join(", ")}): the coverage sweep misses them — widen the grid or tighten thresholds.`
+      : "";
   if (plan.ready) {
-    return `${head}all ${plan.labels.length} labels covered (${plan.folds}-fold CV, ≥${plan.minPerFold}/fold).${closed}${retrain}${advice}`;
+    return `${head}all ${plan.labels.length} labels covered (${plan.folds}-fold CV, ≥${plan.minPerFold}/fold).${closed}${offMap}${retrain}${advice}`;
   }
   const parts = plan.labels
     .filter((l) => l.needed > 0)
     .map((l) => `${l.label} ${l.episodes}/${l.target} (+${l.needed}: ${l.reasons.join(", ")})`);
-  return `${head}${plan.totalNeeded} more demonstrations needed — ${parts.join("; ")}.${holes}${closed}${retrain}${advice}`;
+  return `${head}${plan.totalNeeded} more demonstrations needed — ${parts.join("; ")}.${holes}${closed}${offMap}${retrain}${advice}`;
 }
 
 function summarizeCurve(curve: LearningCurveAnalysis): LabelLearningCurveSummary {
@@ -384,7 +436,15 @@ function summarizeCurve(curve: LearningCurveAnalysis): LabelLearningCurveSummary
   };
 }
 
-function toPlannedGap(gap: CoverageGap): PlannedCoverageGap {
+/** Screen-coordinate polar form (0° = right, 90° = down) matching the coverage map's grid. */
+function toPolar(v: { dx: number; dy: number }): Array<{ directionDeg: number; distancePx: number }> {
+  const distancePx = Math.hypot(v.dx, v.dy);
+  if (!Number.isFinite(distancePx) || distancePx === 0) return [];
+  const directionDeg = ((Math.atan2(v.dy, v.dx) * 180) / Math.PI + 360) % 360;
+  return [{ directionDeg, distancePx }];
+}
+
+function toPlannedGap(gap: CoverageGap, liveRefusals?: number): PlannedCoverageGap {
   return {
     centerDeg: gap.centerDeg,
     spreadDeg: gap.spreadDeg,
@@ -393,7 +453,8 @@ function toPlannedGap(gap: CoverageGap): PlannedCoverageGap {
     demonstrations: gap.demonstrations,
     worstSeverity: gap.worstSeverity,
     cells: gap.cells,
-    prompt: gap.description,
+    ...(liveRefusals !== undefined ? { liveRefusals } : {}),
+    prompt: liveRefusals ? `${gap.description} — ${liveRefusals} live request${liveRefusals === 1 ? "" : "s"} refused here` : gap.description,
   };
 }
 
