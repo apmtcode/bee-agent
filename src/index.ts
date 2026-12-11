@@ -1404,6 +1404,7 @@ export type {
   MovementAuditTailSummary,
   MovementLearningCurveSummary,
   MovementGateStrengthSummary,
+  MovementGateDriftSummary,
   MovementCoverageSummary,
   MovementTrainSummary,
 } from "./movement/control.js";
@@ -1443,6 +1444,28 @@ export type {
   PromotionGateLabelStats,
   PromotionGateSummary,
 } from "./movement/gate-strength.js";
+export {
+  DEFAULT_GATE_DRIFT_ALPHA,
+  DEFAULT_GATE_DRIFT_MIN_BASELINE,
+  DEFAULT_GATE_DRIFT_MIN_EXCESS,
+  DEFAULT_GATE_DRIFT_MIN_SAMPLES,
+  DEFAULT_GATE_DRIFT_WINDOW,
+  appendGateOutcome,
+  assessGateDrift,
+  binomialUpperTail,
+  classifyLiveOutcome,
+  emptyGateDriftLedger,
+  markGateDriftAlert,
+  parseGateDriftLedger,
+} from "./movement/gate-drift.js";
+export type {
+  GateDriftLabelWindow,
+  GateDriftLedger,
+  GateDriftOptions,
+  GateDriftOutcome,
+  GateDriftReport,
+  GateDriftVerdict,
+} from "./movement/gate-drift.js";
 export type {
   LearningCurveAnalysis,
   LearningCurveOptions,

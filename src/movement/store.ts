@@ -423,6 +423,21 @@ export class FileMovementDatasetStore {
     return file;
   }
 
+  /** `<root>/models/<name>.gate-drift.json`: live confidence-gate outcomes (`gate-drift.ts`). */
+  gateDriftLedgerPath(name: string): string {
+    return this.modelPath(name).replace(/\.json$/, ".gate-drift.json");
+  }
+
+  async loadGateDriftLedgerData(name: string): Promise<unknown> {
+    return await readJsonFile<unknown>(this.gateDriftLedgerPath(name), undefined);
+  }
+
+  async saveGateDriftLedgerData(name: string, ledger: unknown): Promise<string> {
+    const file = this.gateDriftLedgerPath(name);
+    await writeJsonAtomic(file, ledger);
+    return file;
+  }
+
   /** `<root>/models/<name>.plausibility.json`, stored beside the model artifact of the same name. */
   plausibilityProfilePath(name: string): string {
     return this.modelPath(name).replace(/\.json$/, ".plausibility.json");

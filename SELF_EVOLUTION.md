@@ -6,6 +6,65 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-11 (run 85, local): live-vs-CV refusal drift — is real traffic leaving the demonstrated region?
+
+**Audited:** the movement confidence gate at serve time. Run 83 persisted the
+winner's cross-validated per-label refusal rate in the promotion record, but
+nothing compared it with what the gate actually refuses on live
+`movement.generate` / `movement.replay` requests. A user whose requests had
+drifted outside the demonstrations (new screen layout, new targets) just got a
+stream of individual "not confident" refusals, and the system never concluded
+"you need new demonstrations here".
+
+**Changed (additive):**
+- New `src/movement/gate-drift.ts`: `binomialUpperTail` (exact, log-space),
+  ledger helpers (`emptyGateDriftLedger`, `parseGateDriftLedger` (defensive),
+  `appendGateOutcome` (rolling window), `classifyLiveOutcome`),
+  `assessGateDrift`, and `markGateDriftAlert`. Verdicts are `drift`, `stable`,
+  `insufficient-data` and `no-baseline`.
+  - Live outcomes are re-classified at the promotion record's thresholds, so
+    per-request threshold overrides don't skew the comparison.
+  - The CV baseline is floored at 2%, so a CV rate of 0% doesn't turn one
+    refusal into an alarm. Drift needs p < α, and the live rate must also be
+    at least 10 points above CV.
+  - A drift report carries
+    `suggestedPlan: movement.plan { model, labels: [label], coverage: true }`.
+- Store: `<root>/models/<name>.gate-drift.json`. Windows are bound to the
+  promotion record's `createdAt`, so a retrain starts over.
+- `MovementControlService`:
+  - Every gate-supported model generation records an outcome under a
+    per-model lock. Errors here never break generation.
+  - Generate/replay summaries carry `gateDrift` while the label is drifting,
+    and replay refusal messages name the drift.
+  - `onGateDrift` fires once per drift episode and re-arms once the window
+    recovers.
+  - New options `trackGateDrift` (default true) and `gateDrift` (tuning), and
+    a new RPC `movement.gate.drift { model, label?, reset? }`, typed in the
+    server result map and exported from `src/index.ts`.
+
+**Tests:** new `gate-drift.test.ts` (6 tests):
+- Binomial tail vs brute force.
+- Every verdict, plus the zero-baseline floor and the `minExcess` guard.
+- Rolling window and alert-once/re-arm.
+- Re-classification at record thresholds, and defensive ledger parsing.
+- End to end on a trained `regression-bootstrap` model: 12 in-distribution
+  generations stay `stable`. Long up-left drags flip the label to `drift` with
+  exactly one `onGateDrift` alert, and replay refusal names the drift.
+  `reset` works, and a stale-promotion ledger starts over. Param validation is
+  covered.
+
+Results: `npm run build` ✅, `tsc -p tsconfig.src.json` ✅, `npm test` ✅
+**1092/1092** (113 files). The full tsc count is unchanged at 71
+(pre-existing, test files only).
+
+**New idea (ROADMAP):** *Drift-region capture*: keep the start/end of refused
+live requests in the window and have `movement.plan { coverage: true }` rank
+coverage gaps by how many real refused requests fall in them. Demonstrations
+then get planned where users actually asked, not only where the grid sweep
+found holes.
+
+---
+
 ## 2026-12-10 (run 84, local): persistent OSV overrides with provenance + auto-revoke on confirmed malware
 
 **Audited:** the `security.osvCheck: fail-ask` override path (run 78) against

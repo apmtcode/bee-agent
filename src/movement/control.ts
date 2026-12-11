@@ -69,6 +69,17 @@ import { planDemonstrations, quotaForBaseLabel, type DemonstrationPlan, type Pre
 import { analyzeLearningCurve, type LearningCurveAnalysis, type LearningCurveOptions } from "./learning-curve.js";
 import { measureGateStrength, type GateStrengthOptions, type GateStrengthReport } from "./gate-strength.js";
 import {
+  appendGateOutcome,
+  assessGateDrift,
+  classifyLiveOutcome,
+  emptyGateDriftLedger,
+  markGateDriftAlert,
+  parseGateDriftLedger,
+  type GateDriftLedger,
+  type GateDriftOptions,
+  type GateDriftReport,
+} from "./gate-drift.js";
+import {
   MovementConsentError,
   type FileMovementDatasetStore,
   type MovementPurgeResult,
@@ -123,6 +134,15 @@ export type MovementControlServiceOptions = {
   verifyAuditBeforeLive?: boolean;
   /** Required anchor of the oldest audit day file. Default genesis; `"any"` when retention prunes. */
   auditFirstAnchor?: string | "any";
+  /**
+   * Track live confidence-gate outcomes of model generate/replay per label and
+   * test them against the promotion record's cross-validated refusal rate
+   * (`gate-drift.ts`). Default true.
+   */
+  trackGateDrift?: boolean;
+  gateDrift?: GateDriftOptions;
+  /** Called once per drift episode (`newlyDetected`), e.g. to publish `movement.gate.drift`. */
+  onGateDrift?: (report: GateDriftReport) => void;
 };
 
 export const DRY_RUN_ACTUATOR = "dry-run";
@@ -155,6 +175,8 @@ export type MovementReplaySummary = {
   plausibility: { plausible: true; worst?: { feature: PlausibilityFeature; score: number }; skipped?: true };
   /** Model replays whose model can estimate uncertainty: the confidence gate's verdict. */
   confidence?: MovementConfidence;
+  /** Present when live gate refusals for this label are drifting above the CV rate. */
+  gateDrift?: GateDriftReport;
   release: SafeActuatorReleaseReport;
   /** Live replay with a `FileAuditSink`: where the records went and the chain state around the replay. */
   audit?: MovementReplayAudit;
@@ -184,6 +206,19 @@ export type MovementGenerateSummary = {
   episode: MovementEpisode;
   /** Present when the model can estimate per-request uncertainty. */
   confidence?: MovementConfidence;
+  /** Present when live gate refusals for this label are drifting above the CV rate. */
+  gateDrift?: GateDriftReport;
+};
+
+/** `movement.gate.drift`: live-vs-CV refusal drift per label of a model. */
+export type MovementGateDriftSummary = {
+  model: string;
+  promotionCreatedAt?: string;
+  labels: GateDriftReport[];
+  drifting: string[];
+  /** `reset: true` cleared the windows. */
+  reset?: true;
+  message: string;
 };
 
 export type MovementAuditTailSummary = AuditTailResult & { dir: string };
@@ -288,6 +323,7 @@ export const MOVEMENT_CONTROL_METHODS = [
   "movement.learningCurve",
   "movement.coverage",
   "movement.gate.strength",
+  "movement.gate.drift",
   "movement.quarantine.list",
   "movement.quarantine.restore",
   "movement.audit.verify",
@@ -398,6 +434,8 @@ export class MovementControlService {
   private readonly sources: Record<string, MovementSourceFactory>;
   private readonly options: MovementControlServiceOptions;
   private liveReplayActive = false;
+  /** Per-model serialization of gate-drift ledger read-modify-write. */
+  private readonly gateDriftQueue = new Map<string, Promise<unknown>>();
 
   constructor(options: MovementControlServiceOptions) {
     if (options.actuators && DRY_RUN_ACTUATOR in options.actuators) {
@@ -463,6 +501,8 @@ export class MovementControlService {
         return await this.coverage(params);
       case "movement.gate.strength":
         return await this.gateStrength(params);
+      case "movement.gate.drift":
+        return await this.gateDriftStatus(params);
       case "movement.audit.verify":
         return await this.verifyAudit();
       case "movement.audit.tail":
@@ -952,13 +992,122 @@ export class MovementControlService {
   }
 
   private async generate(params: Params): Promise<MovementGenerateSummary> {
-    const { name, model, episode, confidence } = await this.generateEpisode(params);
-    return { model: name, kind: model.kind, dryRun: true, episode, ...(confidence.supported ? { confidence } : {}) };
+    const { name, model, episode, confidence, gateDrift } = await this.generateEpisode(params);
+    return {
+      model: name,
+      kind: model.kind,
+      dryRun: true,
+      episode,
+      ...(confidence.supported ? { confidence } : {}),
+      ...(gateDrift ? { gateDrift } : {}),
+    };
+  }
+
+  private withGateDriftLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.gateDriftQueue.get(name) ?? Promise.resolve();
+    const next = prev.then(fn, fn);
+    const settled = next.catch(() => undefined);
+    this.gateDriftQueue.set(name, settled);
+    void settled.then(() => {
+      if (this.gateDriftQueue.get(name) === settled) this.gateDriftQueue.delete(name);
+    });
+    return next;
+  }
+
+  /** Load `name`'s ledger, starting over when it belongs to an older promotion. */
+  private async loadGateDriftLedger(name: string, record: MovementPromotionRecord): Promise<GateDriftLedger> {
+    let data: unknown;
+    try {
+      data = await this.store.loadGateDriftLedgerData(name);
+    } catch {
+      data = undefined; // corrupt file: start over
+    }
+    const parsed = parseGateDriftLedger(data, name);
+    return parsed && parsed.promotionCreatedAt === record.createdAt ? parsed : emptyGateDriftLedger(name, record.createdAt);
+  }
+
+  /**
+   * Record one live gate outcome and test the label's window. Returns the
+   * report only when it says `drift`. Never throws: drift tracking must not
+   * break generation.
+   */
+  private async trackGateOutcome(
+    name: string,
+    label: string,
+    confidence: MovementConfidence,
+  ): Promise<GateDriftReport | undefined> {
+    if (this.options.trackGateDrift === false || !confidence.supported) return undefined;
+    try {
+      return await this.withGateDriftLock(name, async () => {
+        const record = await this.store.loadPromotionRecord<MovementPromotionRecord>(name);
+        const gate = record?.gate;
+        if (!record || !gate?.perLabel[label]) return undefined;
+        const at = (this.options.now?.() ?? new Date()).toISOString();
+        const outcome = classifyLiveOutcome(confidence, gate.thresholds, at);
+        if (!outcome) return undefined;
+        const ledger = await this.loadGateDriftLedger(name, record);
+        appendGateOutcome(ledger, label, outcome, this.options.gateDrift);
+        const report = markGateDriftAlert(ledger, assessGateDrift(ledger, label, gate, this.options.gateDrift), at);
+        await this.store.saveGateDriftLedgerData(name, ledger);
+        if (report.verdict !== "drift") return undefined;
+        if (report.newlyDetected) {
+          try {
+            this.options.onGateDrift?.(report);
+          } catch {
+            // listener failures are not the caller's problem
+          }
+        }
+        return report;
+      });
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** `movement.gate.drift { model, label?, reset? }`: live-vs-CV refusal drift report. */
+  private async gateDriftStatus(params: Params): Promise<MovementGateDriftSummary> {
+    const name = validModelName(this.store, requiredString(params, "model"));
+    const only = optionalString(params, "label");
+    const reset = optionalBoolean(params, "reset") === true;
+    return await this.withGateDriftLock(name, async () => {
+      const record = await this.store.loadPromotionRecord<MovementPromotionRecord>(name);
+      if (!record) throw new MovementControlError("NOT_FOUND", `no promoted movement model: ${name}`);
+      if (only !== undefined && !record.labels.includes(only)) {
+        throw new MovementControlError(
+          "INVALID_REQUEST",
+          `model ${name} has no label "${only}" (known: ${record.labels.join(", ") || "none"})`,
+        );
+      }
+      const ledger = reset ? emptyGateDriftLedger(name, record.createdAt) : await this.loadGateDriftLedger(name, record);
+      if (reset) await this.store.saveGateDriftLedgerData(name, ledger);
+      const labels = only !== undefined ? [only] : [...record.labels].sort();
+      const reports = labels.map((label) => assessGateDrift(ledger, label, record.gate, this.options.gateDrift));
+      const drifting = reports.filter((r) => r.verdict === "drift").map((r) => r.label);
+      const message = reset
+        ? `gate-drift windows reset for ${name}`
+        : drifting.length > 0
+          ? `${name}: live gate refusals drifting for ${drifting.join(", ")}`
+          : `${name}: no live gate drift (${reports.reduce((n, r) => n + r.samples, 0)} live outcomes)`;
+      return {
+        model: name,
+        promotionCreatedAt: record.createdAt,
+        labels: reports,
+        drifting,
+        ...(reset ? { reset: true as const } : {}),
+        message,
+      };
+    });
   }
 
   private async generateEpisode(
     params: Params,
-  ): Promise<{ name: string; model: MovementModel; episode: MovementEpisode; confidence: MovementConfidence }> {
+  ): Promise<{
+    name: string;
+    model: MovementModel;
+    episode: MovementEpisode;
+    confidence: MovementConfidence;
+    gateDrift?: GateDriftReport;
+  }> {
     const maxSpreadRatio = optionalPositive(params, "maxSpreadRatio");
     const maxExtrapolation = optionalPositive(params, "maxExtrapolation");
     const maxNovelty = optionalPositive(params, "maxNovelty");
@@ -983,7 +1132,8 @@ export class MovementControlService {
       ...(maxExtrapolation !== undefined ? { maxExtrapolation } : {}),
       ...(maxNovelty !== undefined ? { maxNovelty } : {}),
     });
-    return { name, model, episode, confidence };
+    const gateDrift = await this.trackGateOutcome(name, label, confidence);
+    return { name, model, episode, confidence, ...(gateDrift ? { gateDrift } : {}) };
   }
 
   /**
@@ -1157,7 +1307,7 @@ export class MovementControlService {
       if (!dryRun) this.liveReplayActive = false;
       throw error;
     }
-    const { name, kind, episode, profile: plausibility, source, confidence } = resolved;
+    const { name, kind, episode, profile: plausibility, source, confidence, gateDrift } = resolved;
 
     // Dry-run runs on a virtual clock: instant, deterministic, and the governor
     // still sees the episode's real timing.
@@ -1230,6 +1380,7 @@ export class MovementControlService {
       governor: result.governor,
       plausibility: { plausible: true, ...(worst ? { worst } : {}), ...(plausibility ? {} : { skipped: true as const }) },
       ...(confidence ? { confidence } : {}),
+      ...(gateDrift ? { gateDrift } : {}),
       release,
       ...(audit ? { audit } : {}),
       message: "",
@@ -1344,6 +1495,7 @@ export class MovementControlService {
     profile: PlausibilityProfile | undefined;
     source: MovementReplaySource;
     confidence?: MovementConfidence;
+    gateDrift?: GateDriftReport;
   }> {
     const dataset = optionalString(params, "dataset");
     const skip = optionalBoolean(params, "skipPlausibility") ?? false;
@@ -1358,12 +1510,13 @@ export class MovementControlService {
           "skipPlausibility is only allowed when replaying a stored human demonstration (dataset + episode)",
         );
       }
-      const { name, model, episode, confidence } = await this.generateEpisode(params);
+      const { name, model, episode, confidence, gateDrift } = await this.generateEpisode(params);
       if (!confidence.confident && !allowUncertain) {
         throw new MovementControlError(
           "INVALID_REQUEST",
           `replay refused: model ${name} is not confident about this request — ${confidence.reasons.join("; ")} ` +
-            `(record demonstrations covering it, or pass allowUncertain: true)`,
+            `(record demonstrations covering it, or pass allowUncertain: true)` +
+            (gateDrift ? `; gate drift: ${gateDrift.message}` : ""),
         );
       }
       const profile = await this.store.loadPlausibilityProfile(name);
@@ -1377,6 +1530,7 @@ export class MovementControlService {
         profile,
         source: { kind: "model", model: name },
         ...(confidence.supported ? { confidence } : {}),
+        ...(gateDrift ? { gateDrift } : {}),
       };
     }
     for (const key of ["allowUncertain", "maxSpreadRatio", "maxExtrapolation", "maxNovelty"] as const) {

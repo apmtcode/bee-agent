@@ -890,14 +890,25 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
 - [ ] **Gate-loss promotion guard** (follow-up, run 83): `movement.train
       { protectGate: true }` refuses (nothing persisted, like `coverageCheck`)
       a promotion whose `gate.weakened` is true unless `acceptGateLoss`.
-- [ ] **Live-vs-CV refusal drift** (new idea, run 83): count live
-      `movement.replay` / `generate` confidence refusals per model+label in a
-      small rolling ledger and compare the live refusal rate against the
-      promotion record's cross-validated `gate.perLabel[label].refusalRate`
-      (binomial test). A live rate far above CV means requests have drifted
-      out of the demonstrated distribution → publish
-      `movement.gate.drift { label, liveRate, cvRate }` and auto-queue a
-      `movement.plan { coverage: true }` for that label.
+- [x] **Live-vs-CV refusal drift** — run 85 (`movement/gate-drift.ts`).
+      Every gate-supported model `generate`/`replay` appends a live outcome
+      (re-classified at the promotion record's `gate.thresholds`, so request
+      overrides don't skew it) to a per-label rolling window
+      (`<root>/models/<name>.gate-drift.json`, default 50, bound to the
+      record's `createdAt` so a retrain starts over). Exact one-sided binomial
+      test vs `gate.perLabel[label].refusalRate` (floored at 2%; α 0.01, ≥ 10
+      samples, ≥ +10 pts excess) → `drift` report with `suggestedPlan`
+      (`movement.plan { coverage, labels }`), attached to generate/replay
+      summaries and refusal messages; `onGateDrift` fires once per drift
+      episode. RPC `movement.gate.drift { model, label?, reset? }`.
+- [ ] **Publish `movement.gate.drift` on the runtime event bus**: wire the
+      service's `onGateDrift` in the server/runtime so drift reaches
+      notifications and the transcript (follow-up, run 85).
+- [ ] **Drift-region capture** (new idea, run 85): store the *requests*
+      (start/end) of refused live outcomes in the drift window, and have
+      `movement.plan { coverage: true }` prioritise coverage gaps that
+      contain them — plan demonstrations for where users actually asked,
+      not just where the grid sweep found holes.
 - [ ] GRU/sequence model over raw event streams (MLX export via
       `src/training`) for labels whose timing, not just path, is non-linear.
 - [ ] **Per-sample uncertainty**: keep the ridge residual covariance per head
