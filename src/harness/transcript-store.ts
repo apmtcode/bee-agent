@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { ensureParentDir } from "../shared/fs.js";
 import { findSecrets, redactSecrets, redactSecretsDeep, type SecretKind } from "../shared/redact.js";
+import { analyzeTranscript, withTranscriptLock, type TranscriptCorruptionReport } from "./transcript-integrity.js";
 import type { TranscriptMessageRole } from "./types.js";
 
 export type TranscriptHeader = {
@@ -46,6 +47,29 @@ export type JsonlTranscriptStoreOptions = {
   redact?: boolean;
   /** Called once per appended message that needed masking. */
   onRedacted?: (event: TranscriptRedactionEvent) => void;
+  /** Called on every read that had to skip or salvage damaged lines. */
+  onCorruption?: (report: TranscriptCorruptionReport) => void;
+};
+
+export type TranscriptRepairOptions = {
+  /** Report what a repair would do without touching any file. */
+  dryRun?: boolean;
+  /** Rebuild a missing session header with this id. */
+  sessionId?: string;
+};
+
+export type TranscriptRepairResult = TranscriptCorruptionReport & {
+  file: string;
+  /** Intact records kept, including salvaged ones. */
+  records: number;
+  /** A lost session header was (or, on a dry run, would be) rebuilt. */
+  headerRebuilt: boolean;
+  /** True when the transcript was rewritten. */
+  repaired: boolean;
+  /** Lost fragments were appended here (secrets masked) before the rewrite. */
+  quarantineFile?: string;
+  /** Another process wrote to the file mid-repair, so it was left alone. */
+  skipped?: "concurrent-write";
 };
 
 export type TranscriptScrubResult = {
@@ -171,7 +195,11 @@ export class JsonlTranscriptStore {
         ...(marker ? { redacted: marker } : {}),
       },
     };
-    await fs.promises.appendFile(this.filePath, `${JSON.stringify(record)}\n`, "utf8");
+    await withTranscriptLock(this.filePath, async () => {
+      // After a torn write, start a new line so the tear can't swallow this record.
+      const separator = (await this.endsMidLine()) ? "\n" : "";
+      await fs.promises.appendFile(this.filePath, `${separator}${JSON.stringify(record)}\n`, "utf8");
+    });
     if (marker) {
       try {
         this.options.onRedacted?.({ messageId, role: params.role, ...marker });
@@ -189,6 +217,10 @@ export class JsonlTranscriptStore {
    * kept verbatim so a scrub never loses data.
    */
   async scrub(): Promise<TranscriptScrubResult> {
+    return await withTranscriptLock(this.filePath, () => this.scrubLocked());
+  }
+
+  private async scrubLocked(): Promise<TranscriptScrubResult> {
     const result: TranscriptScrubResult = {
       file: this.filePath,
       scanned: 0,
@@ -251,11 +283,107 @@ export class JsonlTranscriptStore {
       );
     }
     if (!changed) return result;
-    const tmp = path.join(path.dirname(this.filePath), `.${path.basename(this.filePath)}.${randomUUID()}.tmp`);
+    const tmp = this.tempPath();
     await fs.promises.writeFile(tmp, `${out.join("\n")}\n`, { encoding: "utf8", mode: 0o600 });
     await fs.promises.rename(tmp, this.filePath);
     result.rewritten = true;
     return result;
+  }
+
+  /**
+   * Rewrite a damaged transcript so every line is one intact record. Intact
+   * records are kept byte for byte, merged lines are split, and lost fragments
+   * move to `<file>.corrupt.jsonl` (0600, secrets masked). A healthy file is
+   * never rewritten.
+   */
+  async repair(options: TranscriptRepairOptions = {}): Promise<TranscriptRepairResult> {
+    return await withTranscriptLock(this.filePath, () => this.repairLocked(options));
+  }
+
+  private async repairLocked(options: TranscriptRepairOptions): Promise<TranscriptRepairResult> {
+    const result: TranscriptRepairResult = {
+      file: this.filePath,
+      records: 0,
+      corruptLines: 0,
+      salvagedRecords: 0,
+      lostFragments: 0,
+      tornTail: false,
+      headerRebuilt: false,
+      repaired: false,
+    };
+    let before: fs.Stats;
+    let raw: string;
+    try {
+      before = await fs.promises.stat(this.filePath);
+      raw = await fs.promises.readFile(this.filePath, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return result;
+      throw error;
+    }
+    const { records, fragments, ...report } = analyzeTranscript(raw);
+    Object.assign(result, report, { records: records.length });
+    const lines = records.map((entry) => entry.text);
+    if (options.sessionId && !records.some(({ record }) => "type" in record && record.type === "session")) {
+      const firstMessage = records.find(({ record }) => "message" in record)?.record;
+      const startedAt = new Date(firstMessage && "message" in firstMessage ? firstMessage.message.timestamp : Date.now());
+      const header: TranscriptHeader = {
+        type: "session",
+        version: 1,
+        id: options.sessionId,
+        timestamp: (Number.isNaN(startedAt.getTime()) ? new Date() : startedAt).toISOString(),
+      };
+      lines.unshift(JSON.stringify(header));
+      result.headerRebuilt = true;
+    }
+    if (options.dryRun || (result.corruptLines === 0 && !result.headerRebuilt)) return result;
+
+    const tmp = this.tempPath();
+    try {
+      await fs.promises.writeFile(tmp, lines.map((line) => `${line}\n`).join(""), { encoding: "utf8", mode: 0o600 });
+      const now = await fs.promises.stat(this.filePath);
+      if (now.ino !== before.ino || now.size !== before.size || now.mtimeMs !== before.mtimeMs) {
+        result.skipped = "concurrent-write";
+        result.headerRebuilt = false;
+        return result;
+      }
+      if (fragments.length > 0) {
+        const quarantineFile = `${this.filePath}.corrupt.jsonl`;
+        const quarantinedAt = new Date().toISOString();
+        const entries = fragments.map(({ line, text }) =>
+          JSON.stringify({ quarantinedAt, line, text: redactSecrets(text) }),
+        );
+        await fs.promises.appendFile(quarantineFile, `${entries.join("\n")}\n`, { encoding: "utf8", mode: 0o600 });
+        result.quarantineFile = quarantineFile;
+      }
+      await fs.promises.rename(tmp, this.filePath);
+      result.repaired = true;
+      return result;
+    } finally {
+      await fs.promises.rm(tmp, { force: true });
+    }
+  }
+
+  private tempPath(): string {
+    return path.join(path.dirname(this.filePath), `.${path.basename(this.filePath)}.${randomUUID()}.tmp`);
+  }
+
+  private async endsMidLine(): Promise<boolean> {
+    let handle: fs.promises.FileHandle;
+    try {
+      handle = await fs.promises.open(this.filePath, "r");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw error;
+    }
+    try {
+      const { size } = await handle.stat();
+      if (size === 0) return false;
+      const last = Buffer.alloc(1);
+      await handle.read(last, 0, 1, size - 1);
+      return last[0] !== 0x0a;
+    } finally {
+      await handle.close();
+    }
   }
 
   async readAll(): Promise<TranscriptRecord[]> {
@@ -301,19 +429,25 @@ export class JsonlTranscriptStore {
     return records.slice(-limit);
   }
 
+  /** Intact records only: damaged lines are salvaged or skipped, never fatal. */
   private async loadRecords(): Promise<TranscriptRecord[]> {
+    let raw: string;
     try {
-      const raw = await fs.promises.readFile(this.filePath, "utf8");
-      return raw
-        .split("\n")
-        .map((line) => line.trim())
-        .filter(Boolean)
-        .map((line) => JSON.parse(line) as TranscriptRecord);
+      raw = await withTranscriptLock(this.filePath, () => fs.promises.readFile(this.filePath, "utf8"));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         return [];
       }
       throw error;
     }
+    const { records, fragments: _fragments, ...report } = analyzeTranscript(raw);
+    if (report.corruptLines > 0) {
+      try {
+        this.options.onCorruption?.(report);
+      } catch {
+        // Observers must never break a transcript read.
+      }
+    }
+    return records.map((entry) => entry.record);
   }
 }

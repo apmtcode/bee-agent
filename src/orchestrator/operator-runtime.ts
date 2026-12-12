@@ -44,6 +44,7 @@ import {
   JsonlTranscriptStore,
   type TranscriptReadOptions,
   type TranscriptRecord,
+  type TranscriptRepairResult,
   type TranscriptScrubResult,
 } from "../harness/transcript-store.js";
 import {
@@ -117,6 +118,19 @@ export type TranscriptScrubSummary = {
   rewrittenFiles: number;
   kinds: TranscriptScrubResult["kinds"];
   files: Array<TranscriptScrubResult & { sessionId: string }>;
+};
+
+export type TranscriptRepairSummary = {
+  /** Transcripts examined. */
+  sessions: number;
+  /** Transcripts with damaged lines or a missing header. */
+  damaged: number;
+  repaired: number;
+  salvagedRecords: number;
+  lostFragments: number;
+  dryRun: boolean;
+  /** Damaged transcripts only. */
+  files: Array<TranscriptRepairResult & { sessionId: string }>;
 };
 
 export type OsvOverrideListResult = { overrides: OsvOverrideEntry[]; count: number };
@@ -476,6 +490,8 @@ export class StandaloneOperatorRuntime {
   readonly pluginRuntime: OperatorPluginRuntimeManager;
   readonly trainingExporter: LocalTrainingExporter;
   private readonly transcriptsDir: string;
+  /** Last corruption reported per session, so repeated reads publish once. */
+  private readonly reportedCorruption = new Map<string, string>();
   private approvalsReady: Promise<void> | null = null;
   private executionConfig?: OperatorCliExecutionConfig;
   private malwareScanner?: OperatorMalwareScanner;
@@ -668,7 +684,9 @@ export class StandaloneOperatorRuntime {
 
   /**
    * Transcript writer honouring `security.redactTranscripts` (default on).
-   * Masking publishes `security.transcript-redacted` with kinds/counts only.
+   * Masking publishes `security.transcript-redacted` with kinds/counts only;
+   * reading past damaged lines publishes `session.transcript-corrupt` (counts
+   * only), once per distinct finding.
    */
   openTranscript(transcriptFile: string, sessionId?: string): JsonlTranscriptStore {
     return new JsonlTranscriptStore(transcriptFile, {
@@ -680,7 +698,72 @@ export class StandaloneOperatorRuntime {
           ts: Date.now(),
         });
       },
+      onCorruption: (report) => {
+        const key = sessionId ?? transcriptFile;
+        const finding = JSON.stringify(report);
+        if (this.reportedCorruption.get(key) === finding) return;
+        this.reportedCorruption.set(key, finding);
+        this.events.publish({
+          type: "session.transcript-corrupt",
+          payload: { ...(sessionId ? { sessionId } : {}), ...report },
+          ts: Date.now(),
+        });
+      },
     });
+  }
+
+  /**
+   * Repair damaged transcripts, one session or all. `dryRun` only reports.
+   * Publishes `session.transcript-repaired` (counts only) per rewritten file.
+   */
+  async repairTranscripts(params: { sessionId?: string; dryRun?: boolean } = {}): Promise<TranscriptRepairSummary> {
+    let sessions: SessionRecord[];
+    if (params.sessionId) {
+      const session = await this.sessions.get(params.sessionId);
+      if (!session) throw new Error(`Unknown session: ${params.sessionId}`);
+      sessions = [session];
+    } else {
+      sessions = await this.sessions.list();
+    }
+    const dryRun = params.dryRun === true;
+    const summary: TranscriptRepairSummary = {
+      sessions: 0,
+      damaged: 0,
+      repaired: 0,
+      salvagedRecords: 0,
+      lostFragments: 0,
+      dryRun,
+      files: [],
+    };
+    for (const session of sessions) {
+      if (!session.transcriptFile) continue;
+      const result = await this.openTranscript(session.transcriptFile, session.id).repair({
+        sessionId: session.id,
+        dryRun,
+      });
+      summary.sessions += 1;
+      if (result.corruptLines === 0 && !result.headerRebuilt && !result.skipped) continue;
+      summary.damaged += 1;
+      summary.salvagedRecords += result.salvagedRecords;
+      summary.lostFragments += result.lostFragments;
+      summary.files.push({ sessionId: session.id, ...result });
+      if (!result.repaired) continue;
+      summary.repaired += 1;
+      this.reportedCorruption.delete(session.id);
+      this.events.publish({
+        type: "session.transcript-repaired",
+        payload: {
+          sessionId: session.id,
+          records: result.records,
+          corruptLines: result.corruptLines,
+          salvagedRecords: result.salvagedRecords,
+          lostFragments: result.lostFragments,
+          headerRebuilt: result.headerRebuilt,
+        },
+        ts: Date.now(),
+      });
+    }
+    return summary;
   }
 
   /**
@@ -1989,7 +2072,7 @@ export class StandaloneOperatorRuntime {
     if (!session?.transcriptFile) {
       return [];
     }
-    return await new JsonlTranscriptStore(session.transcriptFile).read(options);
+    return await this.openTranscript(session.transcriptFile, session.id).read(options);
   }
 
   private async runLifecycleHooks(params: {
@@ -2039,7 +2122,7 @@ export class StandaloneOperatorRuntime {
     if (!session?.transcriptFile) {
       return undefined;
     }
-    return await new JsonlTranscriptStore(session.transcriptFile).readLatestAssistantText();
+    return await this.openTranscript(session.transcriptFile, session.id).readLatestAssistantText();
   }
 
   async listTrajectories(sessionId: string): Promise<TrajectorySpan[]> {

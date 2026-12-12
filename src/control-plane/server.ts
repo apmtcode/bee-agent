@@ -177,6 +177,7 @@ export interface ControlPlaneResultMap {
   "runs.get": NonNullable<Awaited<ReturnType<StandaloneOperatorRuntime["getRun"]>>>;
   "runs.list": Awaited<ReturnType<StandaloneOperatorRuntime["listRuns"]>>;
   "transcript.get": Awaited<ReturnType<StandaloneOperatorRuntime["getTranscript"]>>;
+  "transcript.repair": Awaited<ReturnType<StandaloneOperatorRuntime["repairTranscripts"]>>;
   "approvals.list": Awaited<ReturnType<StandaloneOperatorRuntime["listApprovals"]>>;
   "security.transcripts.scrub": Awaited<ReturnType<StandaloneOperatorRuntime["scrubTranscripts"]>>;
   "security.background.scrub": Awaited<ReturnType<StandaloneOperatorRuntime["scrubBackgroundOutputs"]>>;
@@ -1186,6 +1187,14 @@ export class OperatorControlPlaneServer {
           const sessionId = getString(request.params, "sessionId");
           const transcript = await this.options.runtime.getTranscript(sessionId, getTranscriptReadOptions(request.params));
           return ok(transcript);
+        }
+        case "transcript.repair": {
+          const sessionId = getOptionalString(request.params, "sessionId");
+          const dryRun = getOptionalBoolean(request.params, "dryRun") ?? false;
+          if (sessionId && !(await this.options.runtime.getSession(sessionId))) {
+            return notFound(`unknown session: ${sessionId}`);
+          }
+          return ok(await this.options.runtime.repairTranscripts({ ...(sessionId ? { sessionId } : {}), dryRun }));
         }
         case "security.transcripts.scrub": {
           const sessionId = getOptionalString(request.params, "sessionId");

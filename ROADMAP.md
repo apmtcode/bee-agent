@@ -565,8 +565,20 @@ unchecked items are queued. Keep this richer than you found it each run.
       `node --eval` stub that reuses the `PREFIX_SUBSTRINGS` pre-check, so
       secrets never hit disk at all. Multi-line PEM blocks need a small state
       machine. Fall back to the at-rest scrub if node is unavailable.
-- [ ] Make `JsonlTranscriptStore.loadRecords` tolerate a corrupt line (skip +
-      count) instead of throwing on the whole transcript.
+- [x] **Transcript integrity + repair** (run 90): reads salvage or skip damaged
+      lines instead of throwing (`session.transcript-corrupt`, counts only);
+      appends after a torn tail start a new line; `transcript.repair
+      { sessionId?, dryRun? }` splits merged lines, rebuilds a missing header
+      and quarantines lost fragments to `<file>.corrupt.jsonl` (masked, 0600).
+- [ ] **Transcript integrity follow-ups**: `LocalTrainingExporter` and the
+      replay service skip damaged lines silently, so put the corruption report
+      in the manifest or refuse gappy sessions; port openclaw's blank-user-turn
+      rewrite and missing-tool-result insertion; take a cross-process lock
+      around scrub and repair (today's lock is in-process only).
+- [ ] **Turn journal** (new idea, run 90): `recordTurn` appends the user and
+      assistant messages separately, so a crash between them leaves a
+      half-recorded turn. Write both with one append sharing a `turnId` and
+      have repair flag turns with a missing half.
 - [ ] **Secret handle vault** (new idea, run 86): instead of losing a secret
       the user pastes on purpose, move it into a 0600/keychain-backed vault and
       replace it in the transcript and LLM context with `{{secret:<id>}}`; tool

@@ -6,6 +6,51 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-12 (run 90, local): one torn line no longer makes a session unreadable
+
+**Audited:** `openclaw/src/agents/session-file-repair.ts` against our
+`JsonlTranscriptStore`. Two failures compounded:
+- `loadRecords` ran `JSON.parse` on every line and threw on the first bad one,
+  so a crash mid-append made the whole session unreadable (`transcript.get`,
+  latest assistant text, replay, training export).
+- The next append landed on the same torn line, destroying a second message.
+
+**Changed (additive):**
+- New `harness/transcript-integrity.ts`: `analyzeTranscript` recovers every
+  complete record from a damaged line and isolates the lost text. Record-shaped
+  text inside a message or nested metadata is never promoted to a message. The
+  cost: a record glued on right after a `:`, `[` or `,` tear is quarantined,
+  not salvaged.
+- `harness/transcript-store.ts`: tolerant reads with an `onCorruption`
+  observer; appends start a new line when the file doesn't end with one;
+  `repair({ dryRun?, sessionId? })` rewrites atomically, keeps intact records
+  byte for byte, can rebuild a missing header, and moves lost fragments to
+  `<file>.corrupt.jsonl` (0600, secrets masked). openclaw drops them.
+- Append, read, scrub and repair on one file are now serialized in-process.
+  Before this, a scrub could discard a concurrent append. Repair also backs off
+  (`skipped: "concurrent-write"`) if another process changed the file, though a
+  small window remains between that check and the rename.
+- Runtime and RPC: `transcript.repair { sessionId?, dryRun? }`, plus
+  `session.transcript-corrupt` (once per distinct finding) and
+  `session.transcript-repaired` events, both counts only.
+
+**Not done:** the training exporter and replay service now read past damage
+too, but don't report it (see ROADMAP).
+
+**Tests:** new `harness/transcript-integrity.test.ts` (9 tests), including a
+tear at every offset of a record, forged-record attempts, 20 appends racing a
+repair, and the RPC end to end.
+
+Results: `npm run build` ✅, `tsc -p tsconfig.src.json` ✅, `npm test` ✅
+**1130/1130** (118 files). The full tsc count is unchanged at 71
+(pre-existing, test files only).
+
+**New idea (ROADMAP):** *Turn journal*. Write a turn's user and assistant
+messages in one append with a shared `turnId`, so a crash can't leave half a
+turn unnoticed.
+
+---
+
 ## 2026-12-11 (run 89, local): refusals the coverage sweep can't see become record calls
 
 **Audited:** what happens to live refusals counted as `outsideGaps` (run 87).

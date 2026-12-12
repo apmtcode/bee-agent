@@ -98,11 +98,21 @@ export {
   type TranscriptRedactionEvent,
   type TranscriptRedactionMarker,
   type TranscriptScrubResult,
+  type TranscriptRepairOptions,
+  type TranscriptRepairResult,
   type TranscriptAppendMessageParams,
   type TranscriptHeader,
   type TranscriptMessageRecord,
   type TranscriptRecord,
 } from "./harness/transcript-store.js";
+export {
+  analyzeTranscript,
+  analyzeTranscriptLine,
+  type TranscriptAnalysis,
+  type TranscriptCorruptionReport,
+  type TranscriptLineAnalysis,
+  type TranscriptLineRecord,
+} from "./harness/transcript-integrity.js";
 export type {
   OperatorModelSelectionSource,
   OperatorResolvedModelSelection,
@@ -401,6 +411,7 @@ export {
   type TeammateStatus,
   type OsvOverrideListResult,
   type TranscriptScrubSummary,
+  type TranscriptRepairSummary,
   type OsvOverrideRevokeResult,
 } from "./orchestrator/operator-runtime.js";
 export {
