@@ -1,4 +1,4 @@
-import type { MovementCoverageMap } from "./coverage-map.js";
+import type { CoverageProbe, MovementCoverageMap } from "./coverage-map.js";
 
 /**
  * Gap-closure verification: did the demonstrations we asked for actually work?
@@ -20,6 +20,11 @@ import type { MovementCoverageMap } from "./coverage-map.js";
  * The planner turns escalations into `advice: "try-another-kind"` and stops
  * re-requesting overlapping gaps.
  *
+ * Gaps seeded from refused live requests (`source: "live"`) describe holes the
+ * grid doesn't see, so reading the grid there would always say "closed". They
+ * are verified by re-assessing their stored `probes` (the refused vectors)
+ * against the new model instead.
+ *
  * Pure: compares two plain JSON shapes, so a previous plan can come back from
  * a client or from disk.
  */
@@ -33,7 +38,16 @@ export type PriorCoverageGap = {
   /** Uncovered cells when planned (absent on old plans: the region's known cells are the baseline). */
   cells?: number;
   prompt?: string;
+  /** "live": seeded from refused live requests; verified with `probes`, not the grid. */
+  source?: "live";
+  /** Refused drag vectors (end − start, px) to re-assess (live gaps only). */
+  probes?: Array<{ dx: number; dy: number }>;
+  /** Label episodes when this gap was planned, if later than the rest of its plan. */
+  episodesAtPlan?: number;
 };
+
+/** Most probes a live gap keeps (and accepts from a client or from disk). */
+export const MAX_GAP_PROBES = 8;
 
 export type GapClosureStatus = "closed" | "shrunk" | "open" | "unknown";
 
@@ -55,6 +69,8 @@ export type GapClosureVerdict = {
   /** Open despite ≥ `planned` demonstrations recorded: the model kind can't express this region. */
   escalate: boolean;
   prompt?: string;
+  /** "live" verdicts count re-assessed refused requests instead of grid cells. */
+  source?: "live";
 };
 
 export type GapClosureReport = {
@@ -71,9 +87,13 @@ export type GapClosureReport = {
 export type GapClosureOptions = {
   /** Demonstrations recorded for this label since the gaps were planned. */
   recorded?: number;
+  /** Demonstrations stored now; overrides `recorded` for gaps that carry `episodesAtPlan`. */
+  episodes?: number;
+  /** Assess one drag vector under the new model. Without it live gaps are "unknown". */
+  probe?: (vector: { dx: number; dy: number }) => CoverageProbe;
 };
 
-function circularDistanceDeg(a: number, b: number): number {
+export function circularDistanceDeg(a: number, b: number): number {
   const d = Math.abs(a - b) % 360;
   return Math.min(d, 360 - d);
 }
@@ -98,11 +118,23 @@ export function gapRegionsOverlap(
 }
 
 export function verifyGapClosure(prior: readonly PriorCoverageGap[], map: MovementCoverageMap, options: GapClosureOptions = {}): GapClosureReport {
-  const recorded = options.recorded !== undefined && Number.isFinite(options.recorded) ? Math.max(0, Math.floor(options.recorded)) : undefined;
+  const planRecorded = options.recorded !== undefined && Number.isFinite(options.recorded) ? Math.max(0, Math.floor(options.recorded)) : undefined;
   const verdicts = prior.map((gap): GapClosureVerdict => {
     let after = 0;
     let regionCells = 0;
-    if (map.supported) {
+    const live = gap.source === "live";
+    const recorded =
+      gap.episodesAtPlan !== undefined && options.episodes !== undefined
+        ? Math.max(0, options.episodes - gap.episodesAtPlan)
+        : planRecorded;
+    if (live) {
+      for (const vector of gap.probes ?? []) {
+        const verdict = options.probe?.(vector).verdict ?? "unknown";
+        if (verdict === "unknown") continue;
+        regionCells += 1;
+        if (verdict === "uncovered") after += 1;
+      }
+    } else if (map.supported) {
       for (const row of map.cells) {
         for (const cell of row) {
           if (cell.verdict === "unknown" || !inGapRegion(gap, cell.directionDeg, cell.distancePx)) continue;
@@ -111,7 +143,8 @@ export function verifyGapClosure(prior: readonly PriorCoverageGap[], map: Moveme
         }
       }
     }
-    const before = gap.cells !== undefined && gap.cells > 0 ? gap.cells : regionCells;
+    // Every probe was refused when planned, so the probes that can be assessed now are the live baseline.
+    const before = !live && gap.cells !== undefined && gap.cells > 0 ? gap.cells : regionCells;
     let status: GapClosureStatus;
     if (regionCells === 0) status = "unknown";
     else if (after === 0) status = "closed";
@@ -131,6 +164,7 @@ export function verifyGapClosure(prior: readonly PriorCoverageGap[], map: Moveme
       ...(recorded !== undefined ? { recorded } : {}),
       escalate,
       ...(gap.prompt !== undefined ? { prompt: gap.prompt } : {}),
+      ...(live ? { source: "live" as const } : {}),
     };
   });
   const count = (s: GapClosureStatus) => verdicts.filter((v) => v.status === s).length;
@@ -157,6 +191,17 @@ export function parsePriorCoverageGap(value: unknown): PriorCoverageGap | undefi
   }
   if ((v.spreadDeg as number) < 0 || (v.demonstrations as number) < 0) return undefined;
   if (v.cells !== undefined && !(num(v.cells) && (v.cells as number) >= 0)) return undefined;
+  if (v.source !== undefined && v.source !== "live") return undefined;
+  if (v.episodesAtPlan !== undefined && !(num(v.episodesAtPlan) && (v.episodesAtPlan as number) >= 0)) return undefined;
+  let probes: Array<{ dx: number; dy: number }> | undefined;
+  if (v.probes !== undefined) {
+    if (!Array.isArray(v.probes)) return undefined;
+    probes = [];
+    for (const p of v.probes.slice(0, MAX_GAP_PROBES) as Array<{ dx?: unknown; dy?: unknown } | null>) {
+      if (!p || !num(p.dx) || !num(p.dy)) return undefined;
+      probes.push({ dx: p.dx as number, dy: p.dy as number });
+    }
+  }
   return {
     centerDeg: v.centerDeg as number,
     spreadDeg: v.spreadDeg as number,
@@ -164,5 +209,8 @@ export function parsePriorCoverageGap(value: unknown): PriorCoverageGap | undefi
     demonstrations: v.demonstrations as number,
     ...(v.cells !== undefined ? { cells: v.cells as number } : {}),
     ...(typeof v.prompt === "string" ? { prompt: v.prompt } : {}),
+    ...(v.source === "live" ? { source: "live" as const } : {}),
+    ...(probes ? { probes } : {}),
+    ...(v.episodesAtPlan !== undefined ? { episodesAtPlan: v.episodesAtPlan as number } : {}),
   };
 }

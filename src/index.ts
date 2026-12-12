@@ -680,6 +680,7 @@ export {
 export type { MovementCoverageDelta, CoverageDeltaSector, CoverageDeltaVerdict } from "./movement/coverage-delta.js";
 export {
   mapMovementCoverage,
+  probeMovementCoverage,
   logDistanceBins,
   renderCoverage,
   DEFAULT_COVERAGE_DIRECTIONS,
@@ -692,6 +693,7 @@ export type {
   CoverageCell,
   CoverageGap,
   CoverageMapOptions,
+  CoverageProbe,
   CoverageVerdict,
   MovementCoverageMap,
 } from "./movement/coverage-map.js";
@@ -1364,7 +1366,9 @@ export type {
   PlannedRecordCall,
   PreviousLabelPlan,
 } from "./movement/plan.js";
-export { gapRegionsOverlap, inGapRegion, parsePriorCoverageGap, verifyGapClosure } from "./movement/gap-closure.js";
+export { DEFAULT_MIN_LIVE_GAP_REFUSALS, seedLiveGaps } from "./movement/live-gaps.js";
+export type { LiveCoverageGap, LiveGapOptions } from "./movement/live-gaps.js";
+export { gapRegionsOverlap, inGapRegion, MAX_GAP_PROBES, parsePriorCoverageGap, verifyGapClosure } from "./movement/gap-closure.js";
 export {
   appendPlanHistory,
   DEFAULT_PLAN_HISTORY_KEEP,

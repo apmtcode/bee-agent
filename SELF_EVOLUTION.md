@@ -6,6 +6,54 @@ least one new idea. Newest entries first.
 
 ---
 
+## 2026-12-11 (run 89, local): refusals the coverage sweep can't see become record calls
+
+**Audited:** what happens to live refusals counted as `outsideGaps` (run 87).
+The planner only told the operator to "widen the grid". The requests (longer
+than the sweep's 1600 px, narrower than a grid bin, or in a gap cut by the
+map's `maxGaps`) never produced a demonstration prompt. Two further problems
+would have broken a simple fix:
+- Gap closure reads grid cells, so it would report any such gap "closed" (or
+  "unknown") whatever the new model does there.
+- Plan history keeps only the first plan per model version, and refusals
+  arrive after that plan, so these gaps would never be verified.
+
+**Changed (additive):**
+- New `movement/live-gaps.ts`: `seedLiveGaps` clusters off-map refusals,
+  densest first, in direction × log-distance (±30°, 1.6× length). A trail of
+  refusals can't chain into one very wide gap. A cluster needs 2 refusals by
+  default. Each gap has `source: "live"` and up to 8 refused vectors as
+  `probes`.
+- `movement/plan.ts`: live gaps compete with map gaps for the
+  `maxCoverageGaps` slots, most refusals first. `liveRefusals.inLiveGaps`
+  reports how many off-map refusals are now planned, and the "outside every
+  mapped gap" warning counts only the rest. A live gap that resisted its
+  demonstrations suppresses its own refusals, not the map gap it touches.
+- `movement/gap-closure.ts`: live gaps are verified by re-assessing their
+  probes against the new model. `episodesAtPlan` gives a gap its own baseline.
+- `movement/plan-history.ts`: new live gaps are merged into the existing entry
+  for the model version (`history.mergedLiveGaps`).
+- `movement/coverage-map.ts`: `probeMovementCoverage` extracted from the sweep,
+  so probes and grid cells use the same assessment.
+- `movement.plan` accepts `minLiveGapRefusals`. `liveRefusals: false` still
+  opts out of all of it.
+
+**Tests:** new `movement/live-gaps.test.ts` (10 tests): clustering, wrap at 0°,
+no chaining, probe filtering and caps; planner ranking, placement and
+escalation; probe-based closure, defensive parsing, history merge. An
+end-to-end test refuses three ~3000 px drags, gets a live gap planned, records
+9 drags, retrains, and sees the gap verified closed.
+
+Results: `npm run build` ✅, `tsc -p tsconfig.src.json` ✅, `npm test` ✅
+**1121/1121** (117 files). The full tsc count is unchanged at 71
+(pre-existing, test files only).
+
+**New idea (ROADMAP):** *Demand-weighted coverage*. `coveredFraction` treats
+every grid cell equally. Weight cells by where live requests actually land, so
+promotion and trends measure coverage of what users ask for.
+
+---
+
 ## 2026-12-11 (run 88, local): secrets no longer leak through background-task output or turn metadata
 
 **Audited:** the places run 86's transcript redaction didn't reach.

@@ -1,4 +1,4 @@
-import { parsePriorCoverageGap, type PriorCoverageGap } from "./gap-closure.js";
+import { gapRegionsOverlap, parsePriorCoverageGap, type PriorCoverageGap } from "./gap-closure.js";
 import type { DemonstrationPlan, PreviousLabelPlan } from "./plan.js";
 
 /**
@@ -16,6 +16,11 @@ import type { DemonstrationPlan, PreviousLabelPlan } from "./plan.js";
  * made against that version. Its `episodes` is the baseline the operator was
  * asked to record on top of, so `recorded` is still counted correctly when
  * `movement.plan` is called several times before a retrain.
+ *
+ * Exception: live refusals accrue *between* plans, so gaps seeded from them
+ * (`source: "live"`) that the kept entry doesn't have yet are merged into it,
+ * stamped with the episode count at that moment (`episodesAtPlan`) so earlier
+ * recordings aren't credited to them.
  *
  * The default `previous` is the newest entry from a *different* (earlier)
  * version. Comparing a model to itself would escalate gaps that only stay
@@ -56,6 +61,8 @@ export type PlanHistoryAppendResult = {
   history: PlanHistory;
   /** False when an entry for the same model version already existed. */
   saved: boolean;
+  /** Live-refusal gaps added to the existing entry for this model version. */
+  mergedLiveGaps: number;
 };
 
 export function emptyPlanHistory(model: string): PlanHistory {
@@ -85,6 +92,8 @@ export function toPlanHistoryEntry(
               demonstrations: g.demonstrations,
               cells: g.cells,
               prompt: g.prompt,
+              ...(g.source ? { source: g.source } : {}),
+              ...(g.probes ? { probes: g.probes.map((p) => ({ dx: p.dx, dy: p.dy })) } : {}),
             })),
           }
         : {}),
@@ -94,7 +103,7 @@ export function toPlanHistoryEntry(
 
 /**
  * Append `entry` unless the newest entry is for the same model version (first
- * plan per version wins). Keeps the newest `keep` entries.
+ * plan per version wins, gaining only new live-refusal gaps). Keeps the newest `keep` entries.
  */
 export function appendPlanHistory(
   history: PlanHistory,
@@ -102,11 +111,36 @@ export function appendPlanHistory(
   keep = DEFAULT_PLAN_HISTORY_KEEP,
 ): PlanHistoryAppendResult {
   if (!Number.isInteger(keep) || keep < 1) throw new RangeError("keep must be a positive integer");
-  if (history.entries.some((e) => e.modelCreatedAt === entry.modelCreatedAt)) {
-    return { history, saved: false };
+  const existing = history.entries.findIndex((e) => e.modelCreatedAt === entry.modelCreatedAt);
+  if (existing >= 0) {
+    const { entry: merged, added } = mergeLiveGaps(history.entries[existing]!, entry);
+    if (added === 0) return { history, saved: false, mergedLiveGaps: 0 };
+    const entries = history.entries.map((e, i) => (i === existing ? merged : e));
+    return { history: { ...history, entries }, saved: false, mergedLiveGaps: added };
   }
   const entries = [...history.entries, entry].slice(-keep);
-  return { history: { ...history, entries }, saved: true };
+  return { history: { ...history, entries }, saved: true, mergedLiveGaps: 0 };
+}
+
+/** Copy `next`'s live gaps that overlap none of `kept`'s live gaps into `kept`. */
+function mergeLiveGaps(kept: PlanHistoryEntry, next: PlanHistoryEntry): { entry: PlanHistoryEntry; added: number } {
+  let added = 0;
+  const labels = kept.labels.map((l) => ({ ...l }));
+  for (const from of next.labels) {
+    for (const gap of from.coverageGaps ?? []) {
+      if (gap.source !== "live") continue;
+      let into = labels.find((l) => l.label === from.label);
+      if (!into) {
+        into = { ...from, coverageGaps: [] };
+        labels.push(into);
+      }
+      const gaps = into.coverageGaps ?? [];
+      if (gaps.some((g) => g.source === "live" && gapRegionsOverlap(g, gap))) continue;
+      into.coverageGaps = [...gaps, { ...gap, episodesAtPlan: from.episodes }];
+      added += 1;
+    }
+  }
+  return { entry: { ...kept, labels }, added };
 }
 
 /** Newest entry made against a model version other than `modelCreatedAt`. */

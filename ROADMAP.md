@@ -942,15 +942,23 @@ device/os/browser adapters, consent store, ingestion) and `src/training/`
       plans gaps containing refusals first (`gap.liveRefusals`, prompt
       suffix), and reports `label.liveRefusals { total, inPlannedGaps,
       inUnplannedGaps, outsideGaps }`; `liveRefusals: false` opts out.
-- [ ] **Refusal-seeded gaps** (new idea, run 87): when `outsideGaps > 0`
-      (users refused where the grid sweep sees no hole — off-grid distances or
-      sub-bin regions), cluster those vectors (circular-mean direction ×
-      log-distance) into synthetic `CoverageGap`s with `source: "live"` and
-      plan them like map gaps, so every refusal a user hit becomes a concrete
-      record call even when the sweep can't see it.
+- [x] **Refusal-seeded gaps** (run 89, `movement/live-gaps.ts`): refusals in
+      no mapped gap are clustered (direction × log-distance, ≥ 2 refusals,
+      `minLiveGapRefusals`) into `source: "live"` gaps that compete for the
+      `maxCoverageGaps` slots. Closure re-assesses their stored `probes`
+      against the retrained model; later live gaps are merged into the model
+      version's plan-history entry with their own `episodesAtPlan` baseline.
+- [ ] **Demand-weighted coverage** (new idea, run 89): the gate-drift window
+      stores vectors for refused requests only. Also keep a coarse
+      direction × distance histogram of *all* live requests, and report
+      `demandCoveredFraction` next to `coveredFraction` in
+      `movement.coverage`, plan history, and the coverage-delta promotion
+      check, so losing a region nobody uses costs less than losing a busy one.
 - [ ] **Refusal-vector retention policy**: the gate-drift window now holds
       request geometry (not raw events); include it in consent purges and
       `prune` so a revoked grant also clears the refused-request vectors.
+      Since run 89 plan history (`<name>.plans.json`) also holds up to 8 per
+      live gap (`probes`); purge those too.
 - [ ] GRU/sequence model over raw event streams (MLX export via
       `src/training`) for labels whose timing, not just path, is non-linear.
 - [ ] **Per-sample uncertainty**: keep the ridge residual covariance per head

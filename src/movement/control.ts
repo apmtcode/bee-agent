@@ -1,5 +1,5 @@
 import { assessMovementConfidence, type MovementConfidence } from "./confidence.js";
-import { mapMovementCoverage, type CoverageMapOptions, type MovementCoverageMap } from "./coverage-map.js";
+import { mapMovementCoverage, probeMovementCoverage, type CoverageMapOptions, type MovementCoverageMap } from "./coverage-map.js";
 import { MovementCoverageLossError } from "./coverage-delta.js";
 import {
   createActuationStack,
@@ -65,7 +65,7 @@ import {
   type PlanHistoryEntry,
   type PlanHistorySummary,
 } from "./plan-history.js";
-import { planDemonstrations, quotaForBaseLabel, type DemonstrationPlan, type PreviousLabelPlan } from "./plan.js";
+import { planDemonstrations, quotaForBaseLabel, type DemonstrationPlan, type DemonstrationPlanOptions, type PreviousLabelPlan } from "./plan.js";
 import { analyzeLearningCurve, type LearningCurveAnalysis, type LearningCurveOptions } from "./learning-curve.js";
 import { measureGateStrength, type GateStrengthOptions, type GateStrengthReport } from "./gate-strength.js";
 import {
@@ -603,8 +603,13 @@ export class MovementControlService {
     if (maxCoverageGaps !== undefined && !(Number.isInteger(maxCoverageGaps) && maxCoverageGaps >= 0)) {
       throw new MovementControlError("INVALID_REQUEST", "maxCoverageGaps must be a non-negative integer");
     }
+    const minLiveGapRefusals = optionalPositive(params, "minLiveGapRefusals");
+    if (minLiveGapRefusals !== undefined && !Number.isInteger(minLiveGapRefusals)) {
+      throw new MovementControlError("INVALID_REQUEST", "minLiveGapRefusals must be a positive integer");
+    }
     let previous = parsePreviousPlan(params?.previous);
-    const coverage = optionalBoolean(params, "coverage") === true ? await this.planCoverage(params, record, datasets) : undefined;
+    const planned = optionalBoolean(params, "coverage") === true ? await this.planCoverage(params, record, datasets) : undefined;
+    const coverage = planned?.maps;
     // Plan history: coverage plans against a promoted model are persisted, and
     // `previous` defaults to the newest plan from an earlier model version.
     const useHistory = coverage !== undefined && record !== undefined && modelName !== undefined && optionalBoolean(params, "history") !== false;
@@ -635,7 +640,8 @@ export class MovementControlService {
       maxTarget: optionalPositive(params, "maxTarget"),
       retrainFraction,
       ...(curves ? { learningCurves: curves } : {}),
-      ...(coverage ? { coverage } : {}),
+      ...(planned ? { coverage: planned.maps, probe: planned.probe } : {}),
+      ...(minLiveGapRefusals !== undefined ? { minLiveGapRefusals } : {}),
       ...(maxCoverageGaps !== undefined ? { maxCoverageGaps } : {}),
       ...(previous ? { previous } : {}),
       ...(liveRefusals && liveRefusals.length > 0 ? { liveRefusals } : {}),
@@ -644,13 +650,14 @@ export class MovementControlService {
     const now = (this.options.now ?? (() => new Date()))();
     const entry = toPlanHistoryEntry(plan, { createdAt: record.createdAt, winnerKind: record.winner.kind }, now.toISOString());
     const appended = appendPlanHistory(history, entry, historyKeep ?? DEFAULT_PLAN_HISTORY_KEEP);
-    if (appended.saved) await this.store.savePlanHistory(validModelName(this.store, modelName), appended.history);
+    if (appended.saved || appended.mergedLiveGaps > 0) await this.store.savePlanHistory(validModelName(this.store, modelName), appended.history);
     return {
       ...plan,
       history: {
         previousFrom: params?.previous !== undefined ? "params" : previousEntry ? "history" : "none",
         ...(previousEntry ? { previousModelCreatedAt: previousEntry.modelCreatedAt } : {}),
         saved: appended.saved,
+        ...(appended.mergedLiveGaps > 0 ? { mergedLiveGaps: appended.mergedLiveGaps } : {}),
         entries: appended.history.entries.length,
       },
     };
@@ -671,7 +678,7 @@ export class MovementControlService {
     params: Params,
     record: MovementPromotionRecord | undefined,
     datasets: Array<{ label: string }>,
-  ): Promise<MovementCoverageMap[]> {
+  ): Promise<{ maps: MovementCoverageMap[]; probe: NonNullable<DemonstrationPlanOptions["probe"]> }> {
     const modelName = optionalString(params, "model");
     if (!record || modelName === undefined) throw new MovementControlError("INVALID_REQUEST", "coverage: true requires model");
     const name = validModelName(this.store, modelName);
@@ -684,7 +691,10 @@ export class MovementControlService {
     }
     const served = new Set(model.labels());
     const labels = [...new Set([...datasets.map((d) => d.label), ...record.labels])].filter((l) => served.has(l)).sort();
-    return labels.map((label) => mapMovementCoverage(model, label, options));
+    return {
+      maps: labels.map((label) => mapMovementCoverage(model, label, options)),
+      probe: (label, vector) => probeMovementCoverage(model, label, vector, options),
+    };
   }
 
   /**

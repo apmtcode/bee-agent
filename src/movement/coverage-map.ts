@@ -43,6 +43,9 @@ export type CoverageMapOptions = MovementConfidenceOptions & {
 
 export type CoverageVerdict = "covered" | "uncovered" | "unknown";
 
+/** Gate verdict for one drag vector. */
+export type CoverageProbe = Omit<CoverageCell, "directionDeg" | "distancePx">;
+
 export type CoverageCell = {
   directionDeg: number;
   distancePx: number;
@@ -129,7 +132,7 @@ function endpoint(origin: Point, directionDeg: number, distancePx: number): Poin
   return { x: origin.x + distancePx * Math.cos(theta), y: origin.y + distancePx * Math.sin(theta) };
 }
 
-function circularMeanDeg(degs: number[]): number {
+export function circularMeanDeg(degs: number[]): number {
   let s = 0;
   let c = 0;
   for (const d of degs) {
@@ -143,6 +146,44 @@ function circularMeanDeg(degs: number[]): number {
 function circularGapDeg(a: number, b: number): number {
   const d = Math.abs(a - b) % 360;
   return Math.min(d, 360 - d);
+}
+
+/** Assess one drag vector (end − start, px) exactly as the coverage sweep assesses a grid cell. */
+export function probeMovementCoverage(
+  model: MovementModel,
+  label: string,
+  vector: { dx: number; dy: number },
+  options: MovementConfidenceOptions = {},
+): CoverageProbe {
+  const request = {
+    label,
+    start: VIRTUAL_ORIGIN,
+    end: { x: VIRTUAL_ORIGIN.x + vector.dx, y: VIRTUAL_ORIGIN.y + vector.dy },
+    screen: VIRTUAL_SCREEN,
+  };
+  let verdict;
+  try {
+    verdict = assessMovementConfidence(model, request, options);
+  } catch (error) {
+    return { verdict: "unknown", reasons: [error instanceof Error ? error.message : String(error)] };
+  }
+  const u = verdict.uncertainty;
+  // A label served without a residual net (in-place, or too few demos) has no evidence either way.
+  if (!verdict.supported || !u || u.source === "baseline-only") return { verdict: "unknown", reasons: [] };
+  const t = assessThresholds(options);
+  const severity = Math.max(
+    u.extrapolation / t.maxExtrapolation,
+    u.novelty !== undefined ? u.novelty / t.maxNovelty : 0,
+    u.spreadRatio !== undefined ? u.spreadRatio / t.maxSpreadRatio : 0,
+  );
+  return {
+    verdict: verdict.confident ? "covered" : "uncovered",
+    severity: round(severity, 3),
+    ...(u.novelty !== undefined ? { novelty: round(u.novelty, 3) } : {}),
+    extrapolation: round(u.extrapolation, 3),
+    ...(u.spreadRatio !== undefined ? { spreadRatio: round(u.spreadRatio, 3) } : {}),
+    reasons: verdict.reasons,
+  };
 }
 
 /** Sweep the confidence gate over a polar direction × distance grid for one label. */
@@ -168,41 +209,11 @@ export function mapMovementCoverage(model: MovementModel, label: string, options
   const { centers, edges } = logDistanceBins(minPx, maxPx, nDist);
   const distancesPx = centers.map((c) => round(c));
 
-  let supportedAny = false;
   const cells: CoverageCell[][] = directionsDeg.map((directionDeg) =>
     centers.map((distance, k): CoverageCell => {
-      const base = { directionDeg, distancePx: distancesPx[k]! };
-      const request = {
-        label,
-        start: VIRTUAL_ORIGIN,
-        end: endpoint(VIRTUAL_ORIGIN, directionDeg, distance),
-        screen: VIRTUAL_SCREEN,
-      };
-      let verdict;
-      try {
-        verdict = assessMovementConfidence(model, request, options);
-      } catch (error) {
-        return { ...base, verdict: "unknown", reasons: [error instanceof Error ? error.message : String(error)] };
-      }
-      const u = verdict.uncertainty;
-      // A label served without a residual net (in-place, or too few demos) has no evidence either way.
-      if (!verdict.supported || !u || u.source === "baseline-only") return { ...base, verdict: "unknown", reasons: [] };
-      supportedAny = true;
-      const t = thresholds;
-      const severity = Math.max(
-        u.extrapolation / t.maxExtrapolation,
-        u.novelty !== undefined ? u.novelty / t.maxNovelty : 0,
-        u.spreadRatio !== undefined ? u.spreadRatio / t.maxSpreadRatio : 0,
-      );
-      return {
-        ...base,
-        verdict: verdict.confident ? "covered" : "uncovered",
-        severity: round(severity, 3),
-        ...(u.novelty !== undefined ? { novelty: round(u.novelty, 3) } : {}),
-        extrapolation: round(u.extrapolation, 3),
-        ...(u.spreadRatio !== undefined ? { spreadRatio: round(u.spreadRatio, 3) } : {}),
-        reasons: verdict.reasons,
-      };
+      const end = endpoint(VIRTUAL_ORIGIN, directionDeg, distance);
+      const vector = { dx: end.x - VIRTUAL_ORIGIN.x, dy: end.y - VIRTUAL_ORIGIN.y };
+      return { directionDeg, distancePx: distancesPx[k]!, ...probeMovementCoverage(model, label, vector, options) };
     }),
   );
 
@@ -212,7 +223,7 @@ export function mapMovementCoverage(model: MovementModel, label: string, options
   const gaps = findGaps(cells, directionsDeg, centers, edges, label, perGap, maxArcDeg).slice(0, maxGaps);
   return {
     label,
-    supported: supportedAny,
+    supported: known.length > 0,
     directionsDeg,
     distancesPx,
     cells,
